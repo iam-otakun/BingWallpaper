@@ -39,11 +39,11 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         menuController.updateManager = updateManager
         menuController.setup()
 
-        // A login-item launch must stay silent in the menu bar; only a
-        // launch the user started shows the Settings window.
-        if launchedAsLoginItem == false {
-            menuController.showSettingsWc(sender: nil)
-        }
+        // Silent launch (2.0.1, Fred's call): starting the app —
+        // manually or as a login item — only puts the icon in the
+        // menu bar. Settings appears when the user asks for it:
+        // from the menu, by reopening the running app, or when a
+        // duplicate launch asks this instance to show itself.
 
         Task {
             await AppUpdateManager.checkForUpdate()

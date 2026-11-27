@@ -1,5 +1,11 @@
 # Changelog / 更新日志
 
+## v2.0.1 — 2026-11-27
+
+- **Silent launch (macOS) / 静默启动（macOS）**: starting the app — manually or as a login item — now only puts the icon in the menu bar; the Settings window no longer opens on launch. It still appears from the menu, by reopening the running app, or when a duplicate launch asks the running instance to show itself. Behavior requested by Fred. / 手动打开或由登录项拉起，都只进菜单栏，不再自动弹设置窗；设置窗仍可从菜单打开，在程序运行时再次打开程序也会显示，重复启动时已运行的实例照旧应请求显示。此行为由 Fred 提出。
+- **Bug fix — installer package (macOS) / 修复 bug——安装包（macOS）**: the 2.0.0 `.pkg` failed to install ("An error occurred while running scripts from the package") because its preinstall/postinstall scripts lost their executable bit when the sources moved into this repository. The scripts are executable again, and the package installs over an existing copy as an upgrade — no uninstall needed. Found by Fred. / 2.0.0 的 `.pkg` 因 preinstall/postinstall 脚本在迁入本仓库时丢了可执行权限，安装时报「运行软件包脚本时出错」而失败。现已恢复脚本权限，可直接覆盖升级、无需先卸载。此 bug 由 Fred 发现。
+- **Windows edition / Windows 版**: version number bumped in step only; no functional change. / 仅同步版本号，无功能变化。
+
 ## v2.0.0 — 2026-11-27
 
 - **One repository for both editions / 两端合并为一个仓库**: the macOS and Windows editions now live in this single repository (`macOS/`, `Windows/`), share one version number, and ship in the same release — the macOS `.pkg` and the Windows `.zip` side by side; each app's updater points here and downloads only its own asset. Pre-2.0 history stays in the archived `BingWallpaper-for-Mac` and `BingWallpaper-for-Windows` repositories. / macOS 与 Windows 两端自本版起同住一个仓库（`macOS/`、`Windows/`），共用一个版本号、同一个 Release 发布——macOS 的 `.pkg` 与 Windows 的 `.zip` 并列；两端更新器都改指本仓库，只下自己那份资产。2.0 之前的历史留在已归档的 `BingWallpaper-for-Mac` 与 `BingWallpaper-for-Windows` 仓库。
