@@ -1,6 +1,7 @@
 // BingWallpaper for Windows
 // A system-tray app that downloads the Bing daily wallpapers, archives them
-// under Pictures\bing-wallpapers and sets the newest one as the desktop
+// under a pictures folder (Pictures\bing-wallpapers unless the user picks
+// another one in Settings) and sets the newest one as the desktop
 // wallpaper. It is the Windows sibling of BingWallpaper and mirrors
 // its architecture: tray-resident, fetch 8 archive entries from Bing's
 // HPImageArchive API, download only the images not yet on disk (UHD),
@@ -31,8 +32,8 @@ using Microsoft.Win32;
 
 [assembly: AssemblyTitle("BingWallpaper")]
 [assembly: AssemblyProduct("BingWallpaper for Windows")]
-[assembly: AssemblyVersion("2.0.2.0")]
-[assembly: AssemblyFileVersion("2.0.2.0")]
+[assembly: AssemblyVersion("2.0.3.0")]
+[assembly: AssemblyFileVersion("2.0.3.0")]
 
 namespace BingWallpaperWin
 {
@@ -128,8 +129,19 @@ namespace BingWallpaperWin
 
         public static FileNameFormat Format
         {
-            get { return (FileNameFormat)GetInt("FileNameFormat", (int)FileNameFormat.Bilingual); }
+            // Default follows the system language (the Local format)
+            // until the user picks a format in Settings — the same
+            // default the macOS app ships.
+            get { return (FileNameFormat)GetInt("FileNameFormat", (int)FileNameFormat.Local); }
             set { SetInt("FileNameFormat", (int)value); }
+        }
+
+        // Custom photo folder chosen in Settings; empty = the default
+        // Pictures\bing-wallpapers (mirrors macOS imageDownloadPath).
+        public static string SaveDirPath
+        {
+            get { return GetString("SaveDir", ""); }
+            set { SetString("SaveDir", value); }
         }
 
         // 5 / 10 / 50 / 100 days, or 0 = keep forever (macOS KeepImageDuration)
@@ -209,6 +221,8 @@ namespace BingWallpaperWin
         {
             get
             {
+                string custom = Settings.SaveDirPath;
+                if (!string.IsNullOrEmpty(custom)) return custom;
                 string pictures = Environment.GetFolderPath(Environment.SpecialFolder.MyPictures);
                 return Path.Combine(pictures, "bing-wallpapers");
             }
@@ -394,36 +408,28 @@ namespace BingWallpaperWin
             return null;
         }
 
-        // Last-resort name from the primary feed's own metadata for this
-        // image: a real title in the exit market's language still beats
-        // a bare date, and Update() heals it to the format's proper
-        // name on a later run once the market feeds cooperate.
-        private static string OwnName(BingImage entry)
-        {
-            return BuildName(entry.startdate, Keywords(entry.copyright));
-        }
-
         // Resolve the display file name for an entry, following the user's
-        // naming format. Falls back to <startdate>.jpg whenever the market
-        // metadata cannot be fetched or matched, so naming never fails a
-        // download (same contract as the macOS resolver).
+        // naming format. This is a faithful port of the macOS
+        // FileNameResolver: markets are matched by the OHR image key,
+        // the name's date is the matched market entry's own date, the
+        // bilingual name requires the en-US match (its date and Chinese
+        // keywords come from the zh-CN entry), and any miss falls back
+        // to the bare <startdate>.jpg — permanently, exactly like macOS
+        // (no later renaming, no home-made fallback names), so naming
+        // never fails a download.
         public static async Task<string> ResolveFileName(BingImage entry, FileNameFormat format)
         {
             string fallback = entry.startdate + ".jpg";
             string key = ImageKey(entry.url);
-            if (key == null) return OwnName(entry);
+            if (key == null) return fallback;
             try
             {
-                // The name's date is always the entry's own date (the one
-                // the index knows it by); only the keywords come from the
-                // matched market entry — markets label the same photo
-                // with different dates around their local midnights.
                 if (format == FileNameFormat.English)
                 {
                     List<BingImage> en = await FetchEntries(8, "en-US").ConfigureAwait(false);
                     BingImage m = Match(en, key);
-                    if (m == null) return OwnName(entry);
-                    return BuildName(entry.startdate, Keywords(m.copyright));
+                    if (m == null) return fallback;
+                    return BuildName(m.startdate, Keywords(m.copyright));
                 }
                 else if (format == FileNameFormat.Bilingual)
                 {
@@ -431,42 +437,37 @@ namespace BingWallpaperWin
                     Task<List<BingImage>> tZh = FetchEntries(9, "zh-CN");
                     List<BingImage> en = await tEn.ConfigureAwait(false);
                     List<BingImage> zh = await tZh.ConfigureAwait(false);
-                    // The two markets are matched independently: each one
-                    // runs its own editorial selection, so a photo the
-                    // exit market shows may exist in only one of them
-                    // (e.g. the 2026-11-23 Cairngorms squirrel ran in the
-                    // zh-CN and ja-JP selections but never in en-US).
-                    // Requiring the en-US match first sent exactly those
-                    // photos to the bare-date fallback.
                     BingImage enEntry = Match(en, key);
+                    if (enEntry == null) return fallback;
+                    string kwEn = Keywords(enEntry.copyright);
                     BingImage zhEntry = Match(zh, key);
-                    if (enEntry == null && zhEntry == null) return OwnName(entry);
-                    string kwEn = enEntry != null ? Keywords(enEntry.copyright) : "";
-                    string kwZh = zhEntry != null ? Keywords(zhEntry.copyright) : "";
-                    // Bing steers by exit IP: from a CN exit the en-US
-                    // request is answered with zh-CN metadata anyway
-                    // (verified on a CN-exit host: identical OHR id and
-                    // copyright). Identical keywords mean no English
-                    // metadata was really delivered — drop the segment
-                    // instead of duplicating the Chinese one.
-                    if (kwEn == kwZh) kwEn = "";
-                    string name = "Bing_" + DashedDate(entry.startdate);
-                    if (!string.IsNullOrEmpty(kwZh)) name += "_" + kwZh;
-                    if (!string.IsNullOrEmpty(kwEn)) name += string.IsNullOrEmpty(kwZh) ? "_" + kwEn : "-" + kwEn;
-                    return name + ".jpg";
+                    if (zhEntry != null)
+                    {
+                        // Same rule as bing-wallpaper.sh and the macOS
+                        // resolver: the date and the Chinese keywords
+                        // come from the Chinese-market entry for this
+                        // very image, the English keywords follow after
+                        // a hyphen.
+                        string kwZh = Keywords(zhEntry.copyright);
+                        string name = "Bing_" + DashedDate(zhEntry.startdate);
+                        if (!string.IsNullOrEmpty(kwZh)) name += "_" + kwZh;
+                        if (!string.IsNullOrEmpty(kwEn)) name += string.IsNullOrEmpty(kwZh) ? "_" + kwEn : "-" + kwEn;
+                        return name + ".jpg";
+                    }
+                    return BuildName(enEntry.startdate, kwEn);
                 }
                 else
                 {
                     List<BingImage> local = await FetchEntries(8, LocalMarket()).ConfigureAwait(false);
                     BingImage m = Match(local, key);
-                    if (m == null) return OwnName(entry);
-                    return BuildName(entry.startdate, Keywords(m.copyright));
+                    if (m == null) return fallback;
+                    return BuildName(m.startdate, Keywords(m.copyright));
                 }
             }
             catch (Exception ex)
             {
                 Log("ResolveFileName failed for " + entry.startdate + ": " + ex.Message);
-                return OwnName(entry);
+                return fallback;
             }
         }
 
@@ -554,37 +555,8 @@ namespace BingWallpaperWin
                 }
             }
 
-            // Heal names that fell back to a bare <startdate>.jpg at
-            // download time (the market feeds were unreachable or had
-            // not caught up then): re-resolve them now and rename the
-            // files, so a first-run fallback does not stay bare forever.
-            foreach (BingImage e in entries)
-            {
-                IndexEntry ie = Find(index, e.startdate);
-                if (ie == null) continue;
-                if (ie.FileName != ie.StartDate + ".jpg") continue;
-                if (!IsOnDisk(ie)) continue;
-                string healed = await ResolveFileName(e, Settings.Format).ConfigureAwait(false);
-                if (string.IsNullOrEmpty(healed) || healed == ie.FileName) continue;
-                string oldPath = Path.Combine(SaveDir, ie.FileName);
-                string newPath = Path.Combine(SaveDir, healed);
-                try
-                {
-                    if (File.Exists(newPath)) continue;
-                    File.Move(oldPath, newPath);
-                }
-                catch (Exception ex)
-                {
-                    Log("Name heal rename failed for " + ie.StartDate + ": " + ex.Message);
-                    continue;
-                }
-                ie.FileName = healed;
-                Log("Name healed for " + ie.StartDate + ": " + healed);
-                if (ie.StartDate == Settings.CurrentStartDate) SetWallpaper(newPath);
-            }
-
             SaveIndex(index);
-            Settings.LastUpdate = DateTime.Now;
+            if (newEntries.Count == 0 || successes > 0) Settings.LastUpdate = DateTime.Now;
             Cleanup(index);
             SaveIndex(index);
 
@@ -603,97 +575,37 @@ namespace BingWallpaperWin
             return UpdateOutcome.Updated;
         }
 
-        // After a file-name-format change: re-resolve the names of the
-        // on-disk archive entries the market feeds can still describe,
-        // rename the files to the new format, and point each entry's
-        // copyright at the new format's display language so the menu
-        // title follows the format. Entries older than the feed window
-        // keep their download-time names, exactly as before. The image
-        // bytes never change — a rename is the whole operation.
-        public static async Task<int> ReformatArchive(FileNameFormat format)
+        // Reset Database (mirrors the macOS Settings button): drop
+        // every index record older than today and delete its file.
+        // The caller triggers an update right after, which refills
+        // the archive from Bing's recent-days window.
+        public static bool ResetDatabase()
         {
-            List<BingImage> primary;
             try
             {
-                if (format == FileNameFormat.English)
-                    primary = await FetchEntries(8, "en-US").ConfigureAwait(false);
-                else if (format == FileNameFormat.Bilingual)
-                    primary = await FetchEntries(9, "zh-CN").ConfigureAwait(false);
-                else
-                    primary = await FetchEntries(8, LocalMarket()).ConfigureAwait(false);
+                List<IndexEntry> index = LoadIndex();
+                string today = DateTime.Today.ToString("yyyyMMdd", CultureInfo.InvariantCulture);
+                for (int i = index.Count - 1; i >= 0; i--)
+                {
+                    IndexEntry e = index[i];
+                    if (string.Compare(e.StartDate, today, StringComparison.Ordinal) < 0)
+                    {
+                        try
+                        {
+                            if (IsOnDisk(e)) File.Delete(Path.Combine(SaveDir, e.FileName));
+                        }
+                        catch (Exception ex) { Log("ResetDatabase delete failed: " + ex.Message); }
+                        index.RemoveAt(i);
+                    }
+                }
+                SaveIndex(index);
+                return true;
             }
             catch (Exception ex)
             {
-                Log("ReformatArchive fetch failed: " + ex.Message);
-                return 0;
+                Log("ResetDatabase failed: " + ex.Message);
+                return false;
             }
-            if (primary == null || primary.Count == 0) return 0;
-
-            List<IndexEntry> index = LoadIndex();
-            int renamed = 0;
-            foreach (IndexEntry ie in index)
-            {
-                if (!IsOnDisk(ie)) continue;
-                // Match the format market's entry to this index entry.
-                // When the entry knows its photo's image key, match by
-                // key and skip when the market does not carry the photo:
-                // each market runs its own selection, so a same-date
-                // entry there can be a DIFFERENT photo, and borrowing
-                // its name would mislabel this file. Keyless entries
-                // (written before 1.0.6) keep the historical date match.
-                BingImage fresh = null;
-                if (!string.IsNullOrEmpty(ie.Key))
-                {
-                    foreach (BingImage e in primary)
-                        if (ImageKey(e.url) == ie.Key) { fresh = e; break; }
-                    if (fresh == null) continue;
-                }
-                else
-                {
-                    foreach (BingImage e in primary)
-                        if (e.startdate == ie.StartDate) { fresh = e; break; }
-                    if (fresh == null) continue;
-                }
-
-                // Resolve under the index entry's own date: the fresh
-                // entry supplies the photo's key and metadata, but the
-                // name must carry the date this archive knows it by.
-                var named = new BingImage();
-                named.startdate = ie.StartDate;
-                named.url = fresh.url;
-                named.copyright = fresh.copyright;
-                string newName = await ResolveFileName(named, format).ConfigureAwait(false);
-                if (string.IsNullOrEmpty(newName) || newName == ie.FileName)
-                {
-                    // Name already fits the format; still refresh the
-                    // display copyright so the title speaks the format's
-                    // language.
-                    ie.Copyright = fresh.copyright;
-                    ie.CopyrightLink = fresh.copyrightlink;
-                    ie.Title = fresh.title;
-                    continue;
-                }
-                if (newName == ie.StartDate + ".jpg") continue; // resolver fallback: keep the good name
-                string oldPath = Path.Combine(SaveDir, ie.FileName);
-                string newPath = Path.Combine(SaveDir, newName);
-                try
-                {
-                    if (File.Exists(newPath)) continue;
-                    File.Move(oldPath, newPath);
-                }
-                catch (Exception ex)
-                {
-                    Log("ReformatArchive rename failed for " + ie.StartDate + ": " + ex.Message);
-                    continue;
-                }
-                ie.FileName = newName;
-                ie.Copyright = fresh.copyright;
-                ie.CopyrightLink = fresh.copyrightlink;
-                ie.Title = fresh.title;
-                renamed++;
-            }
-            SaveIndex(index);
-            return renamed;
         }
 
         private static void Cleanup(List<IndexEntry> index)
@@ -958,10 +870,117 @@ namespace BingWallpaperWin
     }
 
     // ------------------------------------------------------------------
-    // Tray application — mirrors MenuController: preview title, Open
-    // Photo Folder, Refresh Images (with feedback), previous/next day,
-    // Settings, Quit. A timer checks once in a while whether today's
-    // image is still missing (the UpdateScheduleManager role).
+    // Menu preview card — mirrors the macOS menu's ImageSelectorView:
+    // the current picture with a previous/next arrow button on each
+    // side. Hosted in the tray menu through a ToolStripControlHost;
+    // clicks on the buttons do not close the menu, like macOS.
+    // ------------------------------------------------------------------
+
+    class PreviewCard : UserControl
+    {
+        public Button PrevButton;
+        public Button NextButton;
+        private PictureBox pic;
+
+        public PreviewCard()
+        {
+            Width = 320;
+            Height = 146;
+            BackColor = Color.Black;
+
+            PrevButton = new Button();
+            PrevButton.Text = "◀";
+            PrevButton.Dock = DockStyle.Left;
+            PrevButton.Width = 30;
+            PrevButton.FlatStyle = FlatStyle.Flat;
+            PrevButton.BackColor = Color.FromArgb(45, 45, 45);
+            PrevButton.ForeColor = Color.White;
+            PrevButton.Font = new Font("Segoe UI", 10f);
+            Controls.Add(PrevButton);
+
+            NextButton = new Button();
+            NextButton.Text = "▶";
+            NextButton.Dock = DockStyle.Right;
+            NextButton.Width = 30;
+            NextButton.FlatStyle = FlatStyle.Flat;
+            NextButton.BackColor = Color.FromArgb(45, 45, 45);
+            NextButton.ForeColor = Color.White;
+            NextButton.Font = new Font("Segoe UI", 10f);
+            Controls.Add(NextButton);
+
+            pic = new PictureBox();
+            pic.Dock = DockStyle.Fill;
+            pic.SizeMode = PictureBoxSizeMode.Zoom;
+            pic.BackColor = Color.Black;
+            Controls.Add(pic);
+            pic.BringToFront();
+        }
+
+        // Load via a stream copy so the archive file is never locked.
+        public void SetImage(string path)
+        {
+            System.Drawing.Image next = null;
+            if (!string.IsNullOrEmpty(path) && File.Exists(path))
+            {
+                try
+                {
+                    using (var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+                    using (var tmp = System.Drawing.Image.FromStream(fs))
+                    {
+                        next = new Bitmap(tmp);
+                    }
+                }
+                catch { next = null; }
+            }
+            System.Drawing.Image old = pic.Image;
+            pic.Image = next;
+            if (old != null) old.Dispose();
+        }
+    }
+
+    // The "new version available" prompt, mirroring the macOS alert:
+    // its title, a body naming the current and new versions, and its
+    // two buttons Update / Later (MessageBox cannot label buttons).
+    class UpdatePromptForm : Form
+    {
+        public UpdatePromptForm(Version current, ReleaseInfo rel)
+        {
+            Text = L.UPD_TITLE;
+            FormBorderStyle = FormBorderStyle.FixedDialog;
+            MaximizeBox = false; MinimizeBox = false;
+            StartPosition = FormStartPosition.CenterScreen;
+            ClientSize = new Size(360, 150);
+            Font = new Font("Microsoft YaHei UI", 9f);
+
+            var body = new Label();
+            body.Text = string.Format(L.UPD_BODY_FMT, current.ToString(3), rel.Version.ToString(3));
+            body.Location = new Point(16, 16);
+            body.Size = new Size(328, 70);
+            Controls.Add(body);
+
+            var btnUpdate = new Button();
+            btnUpdate.Text = L.UPD_UPDATE;
+            btnUpdate.Location = new Point(168, 104);
+            btnUpdate.Size = new Size(84, 28);
+            btnUpdate.DialogResult = DialogResult.OK;
+            Controls.Add(btnUpdate);
+            AcceptButton = btnUpdate;
+
+            var btnLater = new Button();
+            btnLater.Text = L.UPD_LATER;
+            btnLater.Location = new Point(260, 104);
+            btnLater.Size = new Size(84, 28);
+            btnLater.DialogResult = DialogResult.Cancel;
+            Controls.Add(btnLater);
+            CancelButton = btnLater;
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Tray application — mirrors MenuController: preview card plus a
+    // description/copyright line, Open Photo Folder, Refresh Images
+    // (with feedback), Today, Settings, Quit. A timer re-checks the
+    // 3-hour fetch schedule (the UpdateScheduleManager role).
     // ------------------------------------------------------------------
 
     // ------------------------------------------------------------------
@@ -978,13 +997,14 @@ namespace BingWallpaperWin
         public static bool Zh;
         public static string ABOUT_TITLE, VERSION_FMT, CLOSE;
         public static string NO_IMAGE, STICK, OPEN_FOLDER, REFRESH;
-        public static string PREV_DAY, NEXT_DAY, TODAY, SETTINGS, CHECK_UPDATES, UPDATE_TO_FMT, ABOUT_MENU, QUIT;
-        public static string BALLOON_UPDATE_Q_FMT, UPDATE_AVAIL_TITLE, NEW_PHOTO_DL, NEW_WP_SET;
+        public static string TODAY, SETTINGS, CHECK_UPDATES, ABOUT_MENU, QUIT;
         public static string REFRESH_OK, REFRESH_UPTODATE, REFRESH_FAIL;
-        public static string CHECK_FAIL, UPDATE_FOUND_FMT, UPDATE_BALLOON_TITLE, UPDATE_BALLOON_FMT;
-        public static string UPTODATE_FMT, CHECK_TITLE, DOWNLOADING_FMT, DL_FAIL, DL_FAIL_TITLE, INSTALL_FAIL;
-        public static string SET_TITLE, FMT_LABEL, FMT_ENGLISH, FMT_BILINGUAL, FMT_LOCAL;
-        public static string KEEP_LABEL, KEEP_DAYS_FMT, KEEP_FOREVER, LAUNCH_LOGIN, PHOTOS_FMT, OK, CANCEL;
+        public static string UPD_TITLE, UPD_BODY_FMT, UPD_UPDATE, UPD_LATER;
+        public static string UPTODATE_TITLE, UPTODATE_BODY, CHECKFAIL_TITLE, CHECKFAIL_BODY;
+        public static string DLFAIL_TITLE, DLFAIL_BODY, INSTALL_FAIL, INSTALL_FAIL_TITLE;
+        public static string SET_TITLE_FMT, FMT_LABEL, FMT_ENGLISH, FMT_BILINGUAL, FMT_LOCAL;
+        public static string KEEP_LABEL, KEEP_DAYS_FMT, KEEP_FOREVER, LAUNCH_LOGIN;
+        public static string PHOTOS_LABEL, RESET_DB, RESET_FAIL;
 
         static L()
         {
@@ -994,48 +1014,48 @@ namespace BingWallpaperWin
             if (Zh)
             {
                 ABOUT_TITLE = "关于"; VERSION_FMT = "版本 {0}"; CLOSE = "关闭";
-                NO_IMAGE = "（还没有图片）"; STICK = "钉住这张图"; OPEN_FOLDER = "打开照片文件夹"; REFRESH = "刷新图片";
-                PREV_DAY = "前一天"; NEXT_DAY = "后一天"; TODAY = "今天"; SETTINGS = "设置";
-                CHECK_UPDATES = "检查更新…"; UPDATE_TO_FMT = "更新到 {0}…"; ABOUT_MENU = "关于…"; QUIT = "退出";
-                BALLOON_UPDATE_Q_FMT = "现在下载并安装 BingWallpaper {0} 吗？程序会重启。";
-                UPDATE_AVAIL_TITLE = "有可用更新"; NEW_PHOTO_DL = "新照片已下载。"; NEW_WP_SET = "新壁纸已设置。";
+                NO_IMAGE = "（还没有图片）"; STICK = "固定当前图片"; OPEN_FOLDER = "打开图片文件夹"; REFRESH = "刷新图片";
+                TODAY = "今天"; SETTINGS = "设置…";
+                CHECK_UPDATES = "检查更新..."; ABOUT_MENU = "关于…"; QUIT = "退出";
                 REFRESH_OK = "更新成功！"; REFRESH_UPTODATE = "已是最新！"; REFRESH_FAIL = "更新失败！";
-                CHECK_FAIL = "无法检查更新，请稍后再试。";
-                UPDATE_FOUND_FMT = "BingWallpaper {0} 已发布（你现在是 v{1}）。\n\n现在下载并安装吗？程序会重启。";
-                UPDATE_BALLOON_TITLE = "BingWallpaper 更新";
-                UPDATE_BALLOON_FMT = "新版本 {0} 已发布，点击更新。";
-                UPTODATE_FMT = "BingWallpaper 已是最新版本（v{0}）。"; CHECK_TITLE = "检查更新";
-                DOWNLOADING_FMT = "正在下载更新 {0}…";
-                DL_FAIL = "更新没能下载下来，请稍后再试，或去 GitHub 下载。";
-                DL_FAIL_TITLE = "更新失败";
+                UPD_TITLE = "BingWallpaper 有新版本";
+                UPD_BODY_FMT = "现在更新吗？\n当前版本：{0}\n新版本：{1}";
+                UPD_UPDATE = "更新"; UPD_LATER = "稍后";
+                UPTODATE_TITLE = "BingWallpaper 已是最新版本"; UPTODATE_BODY = "没有可用的新版本";
+                CHECKFAIL_TITLE = "无法检查更新";
+                CHECKFAIL_BODY = "连不上更新服务器，请检查网络连接后稍后再试。";
+                DLFAIL_TITLE = "更新下载失败";
+                DLFAIL_BODY = "新版本没能下载下来，请稍后再试。";
                 INSTALL_FAIL = "更新没能安装上，你现在的版本没有动。";
-                SET_TITLE = "BingWallpaper 设置"; FMT_LABEL = "文件名格式：";
-                FMT_ENGLISH = "英文名"; FMT_BILINGUAL = "双语"; FMT_LOCAL = "本地语言（跟随系统）";
+                INSTALL_FAIL_TITLE = "更新失败";
+                SET_TITLE_FMT = "BingWallpaper v{0}"; FMT_LABEL = "文件名格式：";
+                FMT_ENGLISH = "默认（英文名）"; FMT_BILINGUAL = "双语（中文 + 英文）"; FMT_LOCAL = "本地语言（跟随系统）";
                 KEEP_LABEL = "图片保留："; KEEP_DAYS_FMT = "{0} 天"; KEEP_FOREVER = "永久";
-                LAUNCH_LOGIN = "开机自动启动"; PHOTOS_FMT = "照片目录：{0}"; OK = "确定"; CANCEL = "取消";
+                LAUNCH_LOGIN = "开机自动启动";
+                PHOTOS_LABEL = "图片位置："; RESET_DB = "重置数据库"; RESET_FAIL = "重置数据库失败";
             }
             else
             {
                 ABOUT_TITLE = "About"; VERSION_FMT = "Version {0}"; CLOSE = "Close";
                 NO_IMAGE = "(no image yet)"; STICK = "Stick With This Picture"; OPEN_FOLDER = "Open Photo Folder"; REFRESH = "Refresh Images";
-                PREV_DAY = "Previous Day"; NEXT_DAY = "Next Day"; TODAY = "Today"; SETTINGS = "Settings";
-                CHECK_UPDATES = "Check for Updates…"; UPDATE_TO_FMT = "Update to {0}…"; ABOUT_MENU = "About…"; QUIT = "Quit";
-                BALLOON_UPDATE_Q_FMT = "Download and install BingWallpaper {0} now? The app will restart.";
-                UPDATE_AVAIL_TITLE = "Update available"; NEW_PHOTO_DL = "New photo downloaded."; NEW_WP_SET = "New wallpaper set.";
+                TODAY = "Today"; SETTINGS = "Settings…";
+                CHECK_UPDATES = "Check for Updates..."; ABOUT_MENU = "About…"; QUIT = "Quit";
                 REFRESH_OK = "Update successfully!"; REFRESH_UPTODATE = "Up to date!"; REFRESH_FAIL = "Update failed!";
-                CHECK_FAIL = "Could not check for updates. Please try again later.";
-                UPDATE_FOUND_FMT = "BingWallpaper {0} is available (you have v{1}).\n\nDownload and install it now? The app will restart.";
-                UPDATE_BALLOON_TITLE = "BingWallpaper update";
-                UPDATE_BALLOON_FMT = "Version {0} is available. Click to update.";
-                UPTODATE_FMT = "BingWallpaper is up to date (v{0})."; CHECK_TITLE = "Check for Updates";
-                DOWNLOADING_FMT = "Downloading update {0}…";
-                DL_FAIL = "The update could not be downloaded. Please try again later, or download it from GitHub.";
-                DL_FAIL_TITLE = "Update failed";
+                UPD_TITLE = "New version of BingWallpaper available";
+                UPD_BODY_FMT = "Do you want to update now?\nCurrent version: {0}\nNew version: {1}";
+                UPD_UPDATE = "Update"; UPD_LATER = "Later";
+                UPTODATE_TITLE = "BingWallpaper already up to date"; UPTODATE_BODY = "There is no new version of BingWallpaper available";
+                CHECKFAIL_TITLE = "Couldn't check for updates";
+                CHECKFAIL_BODY = "The update server could not be reached. Check your network connection and try again later.";
+                DLFAIL_TITLE = "Update download failed";
+                DLFAIL_BODY = "The new version could not be downloaded. Please try again later.";
                 INSTALL_FAIL = "The update could not be installed. Your current version is untouched.";
-                SET_TITLE = "BingWallpaper Settings"; FMT_LABEL = "File name format:";
-                FMT_ENGLISH = "English name"; FMT_BILINGUAL = "Bilingual"; FMT_LOCAL = "Local language (system)";
+                INSTALL_FAIL_TITLE = "Update failed";
+                SET_TITLE_FMT = "BingWallpaper v{0}"; FMT_LABEL = "File name format:";
+                FMT_ENGLISH = "Default (English name)"; FMT_BILINGUAL = "Bilingual (Chinese + English)"; FMT_LOCAL = "Local language (system)";
                 KEEP_LABEL = "Keep images for:"; KEEP_DAYS_FMT = "{0} days"; KEEP_FOREVER = "Forever";
-                LAUNCH_LOGIN = "Launch at login"; PHOTOS_FMT = "Photos: {0}"; OK = "OK"; CANCEL = "Cancel";
+                LAUNCH_LOGIN = "Launch at login";
+                PHOTOS_LABEL = "Image location:"; RESET_DB = "Reset Database"; RESET_FAIL = "Failed to reset Database";
             }
         }
     }
@@ -1105,13 +1125,16 @@ namespace BingWallpaperWin
         private ToolStripMenuItem refreshItem;
         private ToolStripMenuItem stickItem;
         private ToolStripMenuItem updateItem;
-        private ToolStripMenuItem prevItem;
-        private ToolStripMenuItem nextItem;
         private ToolStripMenuItem todayItem;
+        private PreviewCard card;
         private ReleaseInfo pendingUpdate;
         private bool checkingUpdate;
         private System.Windows.Forms.Timer timer;
+        private System.Windows.Forms.Timer pollTimer;
         private bool updating;
+        private bool settingsOpen;
+        private volatile bool showSettingsRequested;
+        private EventWaitHandle showSettingsEvent;
 
         public TrayApp()
         {
@@ -1121,21 +1144,25 @@ namespace BingWallpaperWin
             catch { tray.Icon = SystemIcons.Application; }
             tray.Visible = true;
             tray.DoubleClick += delegate { OpenPhotoFolder(); };
-            tray.BalloonTipClicked += delegate
-            {
-                if (pendingUpdate != null)
-                {
-                    if (MessageBox.Show(string.Format(L.BALLOON_UPDATE_Q_FMT, pendingUpdate.Tag), L.UPDATE_AVAIL_TITLE, MessageBoxButtons.YesNo, MessageBoxIcon.Information) == DialogResult.Yes)
-                    {
-                        var ignored = InstallUpdate();
-                    }
-                }
-            };
 
+            // Menu layout mirrors macOS: [preview card + text line] /
+            // [Stick] / [Open Photo Folder, Refresh Images, Today] /
+            // [Settings…, Check for Updates..., About…, Quit].
             var menu = new ContextMenuStrip();
+
+            card = new PreviewCard();
+            card.PrevButton.Click += delegate { StepDay(-1); };
+            card.NextButton.Click += delegate { StepDay(1); };
+            var cardHost = new ToolStripControlHost(card);
+            cardHost.Padding = Padding.Empty;
+            cardHost.Margin = new Padding(0, 0, 0, 2);
+            menu.Items.Add(cardHost);
+
             titleItem = new ToolStripMenuItem(L.NO_IMAGE);
             titleItem.Click += delegate { OpenCopyrightLink(); };
             menu.Items.Add(titleItem);
+
+            menu.Items.Add(new ToolStripSeparator());
 
             stickItem = new ToolStripMenuItem(L.STICK);
             stickItem.Checked = Settings.StickEnabled;
@@ -1151,15 +1178,6 @@ namespace BingWallpaperWin
             refreshItem = new ToolStripMenuItem(L.REFRESH);
             refreshItem.Click += async delegate { await RefreshWithFeedback(); };
             menu.Items.Add(refreshItem);
-
-            menu.Items.Add(new ToolStripSeparator());
-
-            prevItem = new ToolStripMenuItem(L.PREV_DAY);
-            prevItem.Click += delegate { StepDay(-1); };
-            menu.Items.Add(prevItem);
-            nextItem = new ToolStripMenuItem(L.NEXT_DAY);
-            nextItem.Click += delegate { StepDay(1); };
-            menu.Items.Add(nextItem);
 
             todayItem = new ToolStripMenuItem(L.TODAY);
             todayItem.Click += delegate { JumpToToday(); };
@@ -1186,14 +1204,17 @@ namespace BingWallpaperWin
             quitItem.Click += delegate { ExitThread(); };
             menu.Items.Add(quitItem);
 
-            menu.Opening += delegate { UpdateNavState(); };
+            menu.Opening += delegate { RefreshTitle(); };
             tray.ContextMenuStrip = menu;
 
-            RefreshTitle();
             EnsureWallpaperCurrent();
+            RefreshTitle();
+            StartShowSettingsListener();
 
-            // Startup: fetch if today's image is not here yet.
-            if (Settings.LastUpdate.Date < DateTime.Today)
+            // Startup fetch, on the macOS schedule: fetch when the last
+            // update is at least 3 hours old; the 30-minute timer below
+            // re-checks the same condition (and retries after failures).
+            if (DateTime.Now - Settings.LastUpdate >= TimeSpan.FromHours(3))
             {
                 var ignored = SilentUpdate();
             }
@@ -1202,7 +1223,7 @@ namespace BingWallpaperWin
             timer.Interval = 30 * 60 * 1000;
             timer.Tick += delegate
             {
-                if (Settings.LastUpdate.Date < DateTime.Today)
+                if (DateTime.Now - Settings.LastUpdate >= TimeSpan.FromHours(3))
                 {
                     var ignored = SilentUpdate();
                 }
@@ -1210,18 +1231,52 @@ namespace BingWallpaperWin
             timer.Start();
 
             // Self-update: clear the previous exe left by a swap, then
-            // quietly check GitHub at most once a day; a balloon offers
-            // the update when one exists.
+            // quietly check GitHub once per launch, like macOS; a found
+            // update surfaces as the same dialog a manual check shows.
             AppUpdate.CleanupOld();
-            if (DateTime.Now - Settings.LastAppCheck > TimeSpan.FromHours(20))
+            var ignoredCheck = CheckForUpdates(false);
+        }
+
+        // A second launch of the exe asks this instance (through a
+        // named event the second instance signals before exiting) to
+        // open its Settings window — the Windows mirror of the macOS
+        // showExistingInstance notification. A waiter thread flips a
+        // flag; a UI-thread timer polls it and opens the window.
+        private void StartShowSettingsListener()
+        {
+            try
             {
-                var ignoredCheck = CheckForUpdates(false);
+                showSettingsEvent = new EventWaitHandle(false, EventResetMode.AutoReset, "BingWallpaperShowSettings");
+                var thread = new Thread(delegate()
+                {
+                    while (true)
+                    {
+                        showSettingsEvent.WaitOne();
+                        showSettingsRequested = true;
+                    }
+                });
+                thread.IsBackground = true;
+                thread.Start();
             }
+            catch (Exception ex) { Core.Log("ShowSettings listener failed: " + ex.Message); }
+
+            pollTimer = new System.Windows.Forms.Timer();
+            pollTimer.Interval = 400;
+            pollTimer.Tick += delegate
+            {
+                if (showSettingsRequested)
+                {
+                    showSettingsRequested = false;
+                    ShowSettings();
+                }
+            };
+            pollTimer.Start();
         }
 
         protected override void ExitThreadCore()
         {
             if (timer != null) timer.Stop();
+            if (pollTimer != null) pollTimer.Stop();
             if (tray != null) { tray.Visible = false; tray.Dispose(); }
             base.ExitThreadCore();
         }
@@ -1236,30 +1291,48 @@ namespace BingWallpaperWin
             return found ?? onDisk[onDisk.Count - 1];
         }
 
+        // Refresh the menu header: the preview card shows the current
+        // picture, the text line under it carries the picture's full
+        // description + copyright (the macOS menu's second row), and
+        // the tray tooltip keeps naming the current picture.
         private void RefreshTitle()
         {
             IndexEntry cur = CurrentEntry();
             if (cur == null)
             {
                 titleItem.Text = L.NO_IMAGE;
-                return;
+                card.SetImage(null);
             }
-            string head = Core.Keywords(cur.Copyright ?? "");
-            string text = string.IsNullOrEmpty(head) ? (cur.Title ?? cur.StartDate) : head.Replace('_', ' ');
-            titleItem.Text = text;
-            string trayText = "BingWallpaper - " + text;
-            if (trayText.Length >= 64) trayText = trayText.Substring(0, 63);
-            tray.Text = trayText;
+            else
+            {
+                titleItem.Text = !string.IsNullOrEmpty(cur.Copyright) ? cur.Copyright : (cur.Title ?? cur.StartDate);
+                card.SetImage(Path.Combine(Core.SaveDir, cur.FileName));
+                string head = Core.Keywords(cur.Copyright ?? "");
+                string tip = string.IsNullOrEmpty(head) ? (cur.Title ?? cur.StartDate) : head.Replace('_', ' ');
+                string trayText = "BingWallpaper - " + tip;
+                if (trayText.Length >= 64) trayText = trayText.Substring(0, 63);
+                tray.Text = trayText;
+            }
+            UpdateNavState();
         }
 
+        // Startup wallpaper, mirroring the macOS showNewestImage: with
+        // Stick on and the pinned picture still on disk, the pinned
+        // picture goes back up; otherwise the newest picture — the
+        // browsing position is not kept across restarts.
         private void EnsureWallpaperCurrent()
         {
-            IndexEntry cur = CurrentEntry();
-            if (cur != null)
+            List<IndexEntry> index = Core.LoadIndex();
+            List<IndexEntry> onDisk = Core.OnDiskEntries(index);
+            if (onDisk.Count == 0) return;
+            IndexEntry target = null;
+            if (Settings.StickEnabled)
             {
-                Core.SetWallpaper(Path.Combine(Core.SaveDir, cur.FileName));
-                Settings.CurrentStartDate = cur.StartDate;
+                target = Core.Find(onDisk, Settings.CurrentStartDate);
             }
+            if (target == null) target = onDisk[onDisk.Count - 1];
+            Core.SetWallpaper(Path.Combine(Core.SaveDir, target.FileName));
+            Settings.CurrentStartDate = target.StartDate;
         }
 
         private void OpenPhotoFolder()
@@ -1296,18 +1369,19 @@ namespace BingWallpaperWin
             }
         }
 
-        // Navigation items grey out at the archive boundaries: no
-        // older picture -> Previous Day disabled; already on the
-        // newest picture -> Next Day and Today disabled. Recomputed
-        // every time the menu opens, so it tracks refreshes too.
+        // Navigation controls grey out at the archive boundaries: no
+        // older picture -> the card's left arrow disabled; already on
+        // the newest picture -> right arrow and Today disabled.
+        // Recomputed every time the menu opens, so it tracks
+        // refreshes too.
         private void UpdateNavState()
         {
             List<IndexEntry> index = Core.LoadIndex();
             List<IndexEntry> onDisk = Core.OnDiskEntries(index);
             if (onDisk.Count == 0)
             {
-                prevItem.Enabled = false;
-                nextItem.Enabled = false;
+                card.PrevButton.Enabled = false;
+                card.NextButton.Enabled = false;
                 todayItem.Enabled = false;
                 return;
             }
@@ -1315,8 +1389,8 @@ namespace BingWallpaperWin
             string cur = Settings.CurrentStartDate;
             for (int i = 0; i < onDisk.Count; i++)
                 if (onDisk[i].StartDate == cur) { pos = i; break; }
-            prevItem.Enabled = pos > 0;
-            nextItem.Enabled = pos < onDisk.Count - 1;
+            card.PrevButton.Enabled = pos > 0;
+            card.NextButton.Enabled = pos < onDisk.Count - 1;
             todayItem.Enabled = pos < onDisk.Count - 1;
         }
 
@@ -1369,12 +1443,13 @@ namespace BingWallpaperWin
             try
             {
                 UpdateOutcome outcome = await Core.Update();
+                // Background refreshes stay completely silent, like
+                // macOS: no balloons, no popups — the new picture (or
+                // the quietly grown archive, while Stick is on) is
+                // simply there the next time the user looks.
                 if (outcome == UpdateOutcome.Updated)
                 {
                     RefreshTitle();
-                    tray.ShowBalloonTip(5000, "BingWallpaper",
-                        Settings.StickEnabled ? L.NEW_PHOTO_DL : L.NEW_WP_SET,
-                        ToolTipIcon.Info);
                 }
             }
             catch (Exception ex) { Core.Log("SilentUpdate failed: " + ex.Message); }
@@ -1420,7 +1495,7 @@ namespace BingWallpaperWin
                 if (rel == null)
                 {
                     if (interactive)
-                        MessageBox.Show(L.CHECK_FAIL, "BingWallpaper", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                        MessageBox.Show(L.CHECKFAIL_BODY, L.CHECKFAIL_TITLE, MessageBoxButtons.OK, MessageBoxIcon.Warning);
                     return;
                 }
                 Settings.LastAppCheck = DateTime.Now;
@@ -1428,25 +1503,21 @@ namespace BingWallpaperWin
                 if (rel.Version > cur)
                 {
                     pendingUpdate = rel;
-                    updateItem.Text = string.Format(L.UPDATE_TO_FMT, rel.Tag);
-                    if (interactive)
+                    // Manual and silent checks alike surface the one
+                    // dialog the macOS app shows, with its wording.
+                    bool wantsUpdate;
+                    using (var prompt = new UpdatePromptForm(cur, rel))
                     {
-                        if (MessageBox.Show(string.Format(L.UPDATE_FOUND_FMT, rel.Tag, cur.ToString(3)), L.UPDATE_AVAIL_TITLE, MessageBoxButtons.YesNo, MessageBoxIcon.Information) == DialogResult.Yes)
-                        {
-                            await InstallUpdate();
-                        }
+                        wantsUpdate = prompt.ShowDialog() == DialogResult.OK;
                     }
-                    else
+                    if (wantsUpdate)
                     {
-                        tray.BalloonTipTitle = L.UPDATE_BALLOON_TITLE;
-                        tray.BalloonTipText = string.Format(L.UPDATE_BALLOON_FMT, rel.Tag);
-                        tray.BalloonTipIcon = ToolTipIcon.Info;
-                        tray.ShowBalloonTip(8000);
+                        await InstallUpdate();
                     }
                 }
                 else if (interactive)
                 {
-                    MessageBox.Show(string.Format(L.UPTODATE_FMT, cur.ToString(3)), L.CHECK_TITLE, MessageBoxButtons.OK, MessageBoxIcon.Information);
+                    MessageBox.Show(L.UPTODATE_BODY, L.UPTODATE_TITLE, MessageBoxButtons.OK, MessageBoxIcon.Information);
                 }
             }
             catch (Exception ex) { Core.Log("CheckForUpdates failed: " + ex.Message); }
@@ -1459,14 +1530,10 @@ namespace BingWallpaperWin
             updateItem.Enabled = false;
             try
             {
-                tray.BalloonTipTitle = "BingWallpaper";
-                tray.BalloonTipText = string.Format(L.DOWNLOADING_FMT, pendingUpdate.Tag);
-                tray.BalloonTipIcon = ToolTipIcon.Info;
-                tray.ShowBalloonTip(4000);
                 string staged = await AppUpdate.Stage(pendingUpdate);
                 if (staged == null)
                 {
-                    MessageBox.Show(L.DL_FAIL, L.DL_FAIL_TITLE, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    MessageBox.Show(L.DLFAIL_BODY, L.DLFAIL_TITLE, MessageBoxButtons.OK, MessageBoxIcon.Warning);
                     return;
                 }
                 if (AppUpdate.SwapAndRelaunch(staged))
@@ -1475,7 +1542,7 @@ namespace BingWallpaperWin
                 }
                 else
                 {
-                    MessageBox.Show(L.INSTALL_FAIL, L.DL_FAIL_TITLE, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    MessageBox.Show(L.INSTALL_FAIL, L.INSTALL_FAIL_TITLE, MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 }
             }
             catch (Exception ex) { Core.Log("InstallUpdate failed: " + ex.Message); }
@@ -1484,64 +1551,54 @@ namespace BingWallpaperWin
 
         private void ShowSettings()
         {
-            DialogResult result;
-            using (var form = new SettingsForm())
-            {
-                result = form.ShowDialog();
-            }
-            // Apply the chosen format on every OK, not only when the
-            // value changed: re-applying is what heals archive names
-            // that never matched the format (a first-run fallback name,
-            // a photo renamed under another market's selection), and
-            // the user pressing OK with a format selected means
-            // "make the names follow this format".
-            if (result == DialogResult.OK)
-            {
-                var ignored = ReformatAfterSettingsChange();
-            }
-        }
-
-        private async Task ReformatAfterSettingsChange()
-        {
-            if (updating) return;
-            updating = true;
+            if (settingsOpen) return;
+            settingsOpen = true;
             try
             {
-                await Core.ReformatArchive(Settings.Format);
-                // Re-apply the current picture from its (possibly renamed)
-                // file so the wallpaper and the menu title follow the new
-                // format immediately. Stick and browsing state are kept:
-                // the same picture stays up, only its name changes.
-                EnsureWallpaperCurrent();
-                RefreshTitle();
+                using (var form = new SettingsForm())
+                {
+                    // Reset Database refills the archive right away,
+                    // like the macOS button does.
+                    form.ResetRequested += delegate { var ignored = SilentUpdate(); };
+                    form.ShowDialog();
+                }
             }
-            catch (Exception ex) { Core.Log("Reformat after settings change failed: " + ex.Message); }
-            finally { updating = false; }
+            finally { settingsOpen = false; }
         }
     }
 
     // ------------------------------------------------------------------
-    // Settings form — naming format, retention, launch at login
+    // Settings form — mirrors the macOS Settings window: every change
+    // takes effect immediately (no OK/Cancel), the window title names
+    // the app and its version, the photo folder is chosen through a
+    // path button, and a Reset Database button clears the archive's
+    // older records and refills it.
     // ------------------------------------------------------------------
 
     class SettingsForm : Form
     {
+        // Raised after a successful Reset Database; the tray app runs
+        // an update so the archive refills right away (macOS parity).
+        public event Action ResetRequested;
+
         private RadioButton rbEnglish;
         private RadioButton rbBilingual;
         private RadioButton rbLocal;
         private ComboBox cbKeep;
         private CheckBox ckLogin;
-        private Label lblFolder;
+        private Button btnPath;
+        private bool loading;
 
         public SettingsForm()
         {
-            Text = L.SET_TITLE;
+            Text = string.Format(L.SET_TITLE_FMT, Assembly.GetExecutingAssembly().GetName().Version.ToString(3));
             FormBorderStyle = FormBorderStyle.FixedDialog;
             MaximizeBox = false;
             MinimizeBox = false;
             StartPosition = FormStartPosition.CenterScreen;
             Width = 430;
-            Height = 320;
+            Height = 356;
+            Font = new Font("Microsoft YaHei UI", 9f);
 
             var lblFormat = new Label();
             lblFormat.Text = L.FMT_LABEL;
@@ -1551,16 +1608,19 @@ namespace BingWallpaperWin
             rbEnglish = new RadioButton();
             rbEnglish.Text = L.FMT_ENGLISH + " — Bing_2026-11-24_Fiddlehead_fern.jpg";
             rbEnglish.Left = 32; rbEnglish.Top = 42; rbEnglish.Width = 380;
+            rbEnglish.CheckedChanged += delegate { if (!loading && rbEnglish.Checked) Settings.Format = FileNameFormat.English; };
             Controls.Add(rbEnglish);
 
             rbBilingual = new RadioButton();
-            rbBilingual.Text = L.FMT_BILINGUAL + " — Bing_2026-11-24_蕨菜_Fiddlehead_fern.jpg";
+            rbBilingual.Text = L.FMT_BILINGUAL + " — Bing_2026-11-24_蕨菜-Fiddlehead_fern.jpg";
             rbBilingual.Left = 32; rbBilingual.Top = 66; rbBilingual.Width = 380;
+            rbBilingual.CheckedChanged += delegate { if (!loading && rbBilingual.Checked) Settings.Format = FileNameFormat.Bilingual; };
             Controls.Add(rbBilingual);
 
             rbLocal = new RadioButton();
             rbLocal.Text = L.FMT_LOCAL;
             rbLocal.Left = 32; rbLocal.Top = 90; rbLocal.Width = 380;
+            rbLocal.CheckedChanged += delegate { if (!loading && rbLocal.Checked) Settings.Format = FileNameFormat.Local; };
             Controls.Add(rbLocal);
 
             var lblKeep = new Label();
@@ -1576,69 +1636,87 @@ namespace BingWallpaperWin
             cbKeep.Items.Add(string.Format(L.KEEP_DAYS_FMT, 50));
             cbKeep.Items.Add(string.Format(L.KEEP_DAYS_FMT, 100));
             cbKeep.Items.Add(L.KEEP_FOREVER);
+            cbKeep.SelectedIndexChanged += delegate
+            {
+                if (loading) return;
+                int[] days = new int[] { 5, 10, 50, 100, 0 };
+                Settings.KeepDays = days[Math.Max(0, cbKeep.SelectedIndex)];
+            };
             Controls.Add(cbKeep);
 
             ckLogin = new CheckBox();
             ckLogin.Text = L.LAUNCH_LOGIN;
             ckLogin.Left = 16; ckLogin.Top = 160; ckLogin.Width = 380;
+            ckLogin.CheckedChanged += delegate { if (!loading) Settings.LaunchAtLogin = ckLogin.Checked; };
             Controls.Add(ckLogin);
 
-            lblFolder = new Label();
-            lblFolder.Text = string.Format(L.PHOTOS_FMT, Core.SaveDir);
-            lblFolder.Left = 16; lblFolder.Top = 192; lblFolder.Width = 380;
-            Controls.Add(lblFolder);
+            var lblPhotos = new Label();
+            lblPhotos.Text = L.PHOTOS_LABEL;
+            lblPhotos.Left = 16; lblPhotos.Top = 194; lblPhotos.Width = 380;
+            Controls.Add(lblPhotos);
 
-            var btnFolder = new Button();
-            btnFolder.Text = L.OPEN_FOLDER;
-            btnFolder.Left = 16; btnFolder.Top = 218; btnFolder.Width = 140;
-            btnFolder.Click += delegate
+            // The path itself is the button, like macOS: clicking it
+            // opens the folder picker and the choice applies at once.
+            // The old folder's archive is left untouched; new downloads
+            // go to the new folder from the next update on.
+            btnPath = new Button();
+            btnPath.Text = Core.SaveDir;
+            btnPath.TextAlign = ContentAlignment.MiddleLeft;
+            btnPath.Left = 16; btnPath.Top = 218; btnPath.Width = 388; btnPath.Height = 28;
+            btnPath.Click += delegate
             {
-                try
+                using (var dlg = new FolderBrowserDialog())
                 {
-                    if (!Directory.Exists(Core.SaveDir)) Directory.CreateDirectory(Core.SaveDir);
-                    System.Diagnostics.Process.Start("explorer.exe", "\"" + Core.SaveDir + "\"");
+                    dlg.SelectedPath = Core.SaveDir;
+                    if (dlg.ShowDialog() == DialogResult.OK)
+                    {
+                        Settings.SaveDirPath = dlg.SelectedPath;
+                        btnPath.Text = Core.SaveDir;
+                    }
                 }
-                catch { }
             };
-            Controls.Add(btnFolder);
+            Controls.Add(btnPath);
 
-            var btnOk = new Button();
-            btnOk.Text = L.OK;
-            btnOk.Left = 232; btnOk.Top = 218; btnOk.Width = 80;
-            btnOk.Click += delegate { SaveAndClose(); };
-            Controls.Add(btnOk);
+            var btnReset = new Button();
+            btnReset.Text = L.RESET_DB;
+            btnReset.Left = 16; btnReset.Top = 262; btnReset.Width = 140; btnReset.Height = 28;
+            btnReset.Click += delegate
+            {
+                if (Core.ResetDatabase())
+                {
+                    if (ResetRequested != null) ResetRequested();
+                }
+                else
+                {
+                    MessageBox.Show(L.RESET_FAIL, "BingWallpaper", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                }
+            };
+            Controls.Add(btnReset);
 
-            var btnCancel = new Button();
-            btnCancel.Text = L.CANCEL;
-            btnCancel.Left = 324; btnCancel.Top = 218; btnCancel.Width = 80;
-            btnCancel.DialogResult = DialogResult.Cancel;
-            Controls.Add(btnCancel);
-            CancelButton = btnCancel;
+            var btnClose = new Button();
+            btnClose.Text = L.CLOSE;
+            btnClose.Left = 324; btnClose.Top = 262; btnClose.Width = 80; btnClose.Height = 28;
+            btnClose.DialogResult = DialogResult.Cancel;
+            Controls.Add(btnClose);
+            CancelButton = btnClose;
 
             LoadValues();
         }
 
         private void LoadValues()
         {
-            FileNameFormat f = Settings.Format;
-            rbEnglish.Checked = f == FileNameFormat.English;
-            rbBilingual.Checked = f == FileNameFormat.Bilingual;
-            rbLocal.Checked = f == FileNameFormat.Local;
-            int keep = Settings.KeepDays;
-            cbKeep.SelectedIndex = keep == 5 ? 0 : keep == 10 ? 1 : keep == 100 ? 3 : keep == 0 ? 4 : 2;
-            ckLogin.Checked = Settings.LaunchAtLogin;
-        }
-
-        private void SaveAndClose()
-        {
-            Settings.Format = rbEnglish.Checked ? FileNameFormat.English
-                : rbBilingual.Checked ? FileNameFormat.Bilingual
-                : FileNameFormat.Local;
-            int[] days = new int[] { 5, 10, 50, 100, 0 };
-            Settings.KeepDays = days[Math.Max(0, cbKeep.SelectedIndex)];
-            Settings.LaunchAtLogin = ckLogin.Checked;
-            DialogResult = DialogResult.OK;
-            Close();
+            loading = true;
+            try
+            {
+                FileNameFormat f = Settings.Format;
+                rbEnglish.Checked = f == FileNameFormat.English;
+                rbBilingual.Checked = f == FileNameFormat.Bilingual;
+                rbLocal.Checked = f == FileNameFormat.Local;
+                int keep = Settings.KeepDays;
+                cbKeep.SelectedIndex = keep == 5 ? 0 : keep == 10 ? 1 : keep == 100 ? 3 : keep == 0 ? 4 : 2;
+                ckLogin.Checked = Settings.LaunchAtLogin;
+            }
+            finally { loading = false; }
         }
     }
 
@@ -1684,7 +1762,21 @@ namespace BingWallpaperWin
                 mutex = new Mutex(true, "BingWallpaperForWindows", out createdNew);
                 if (!createdNew) { mutex.Dispose(); mutex = null; }
             }
-            if (!createdNew) return 0; // already running
+            if (!createdNew)
+            {
+                // Already running: ask the running instance to open its
+                // Settings window (the macOS showExistingInstance
+                // behaviour) instead of exiting without a trace.
+                try
+                {
+                    using (EventWaitHandle evt = EventWaitHandle.OpenExisting("BingWallpaperShowSettings"))
+                    {
+                        evt.Set();
+                    }
+                }
+                catch { }
+                return 0;
+            }
 
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);

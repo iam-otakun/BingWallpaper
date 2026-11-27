@@ -18,14 +18,18 @@ class Image {
         self.descriptor = descriptor
     }
 
-    /// Where this image lives (or will live) on disk. The file name is the
-    /// one resolved at download time for the user's naming format; before
+    /// Where this image lives (or will live) on disk. The directory is
+    /// the one the user picked in Settings (`imageDownloadPath`) — the
+    /// same directory folder creation and cleanup use; it used to be
+    /// hardwired to the default directory here, so a custom location
+    /// silently split downloads from cleanup. The file name is the one
+    /// resolved at download time for the user's naming format; before
     /// resolution it falls back to the legacy `<startDate>.jpg`.
     var downloadPath: URL {
         guard let descriptor else {
-            return FileHandler.defaultBingWallpaperDirectory()
+            return Settings().imageDownloadPath
         }
-        return FileHandler.defaultBingWallpaperDirectory().appendingPathComponent(Image.fileName(for: descriptor))
+        return Settings().imageDownloadPath.appendingPathComponent(Image.fileName(for: descriptor))
     }
 
     static func fileName(for descriptor: ImageDescriptor) -> String {
@@ -52,7 +56,7 @@ class Image {
     }
 
     static func isSavedToDisk(descriptor: ImageDescriptor) -> Bool {
-        let imagePath = FileHandler.defaultBingWallpaperDirectory() + "/" + fileName(for: descriptor)
+        let imagePath = Settings().imageDownloadPath.path + "/" + fileName(for: descriptor)
         return FileManager.default.fileExists(atPath: imagePath)
     }
     

@@ -160,9 +160,11 @@ public class Settings {
     }
     
     /// How downloaded images are named on disk. Chosen by the user in
-    /// Settings; defaults to `.english`.
+    /// Settings; until the user chooses, the default follows the
+    /// system language (`.local`).
     var fileNameFormat: FileNameFormat {
         get {
+            guard defaults.object(forKey: Settings.FILE_NAME_FORMAT) != nil else { return .local }
             return FileNameFormat(rawValue: defaults.integer(forKey: Settings.FILE_NAME_FORMAT)) ?? .english
         }
         set {
