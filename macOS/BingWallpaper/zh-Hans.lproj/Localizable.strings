@@ -1,0 +1,34 @@
+/* BingWallpaper — 简体中文 */
+"Stick With This Picture" = "固定当前图片";
+"Open Photo Folder" = "打开图片文件夹";
+"Refresh Images" = "刷新图片";
+"Settings…" = "设置…";
+"Check for Updates..." = "检查更新...";
+"About…" = "关于…";
+"Quit" = "退出";
+"Update successfully!" = "更新成功！";
+"Up to date!" = "已是最新！";
+"Update failed!" = "更新失败！";
+"Ok" = "好";
+"Failed to reset Database" = "重置数据库失败";
+"Approve BingWallpaper in Login Items" = "请在登录项中批准 BingWallpaper";
+"BingWallpaper has been added to your Login Items but macOS needs your approval before it can launch at login. Open System Settings to confirm it." = "BingWallpaper 已加入登录项，但 macOS 需要你批准之后才能在登录时启动。请打开系统设置确认。";
+"Open Login Items" = "打开登录项";
+"Later" = "稍后";
+"Couldn't update Launch at Login" = "无法更新「登录时启动」";
+"Keep last %@ images:" = "保留最近 %@ 张图片：";
+"Keep all images forever:" = "永久保留所有图片：";
+"New version of BingWallpaper available" = "BingWallpaper 有新版本";
+"Do you want to update now?\nCurrent version: %@\nNew version: %@" = "现在更新吗？\n当前版本：%@\n新版本：%@";
+"Update" = "更新";
+"BingWallpaper already up to date" = "BingWallpaper 已是最新版本";
+"There is no new version of BingWallpaper available" = "没有可用的新版本";
+"Could not save changes while quitting. Quit anyway?" = "退出时无法保存更改。仍要退出吗？";
+"Quitting now will lose any changes you have made since the last successful save" = "现在退出将丢失自上次成功保存以来的所有更改";
+"Quit anyway" = "仍要退出";
+"Cancel" = "取消";
+
+"Couldn't check for updates" = "无法检查更新";
+"The update server could not be reached. Check your network connection and try again later." = "连不上更新服务器，请检查网络连接后稍后再试。";
+"Update download failed" = "更新下载失败";
+"The new version could not be downloaded. Please try again later." = "新版本没能下载下来，请稍后再试。";
