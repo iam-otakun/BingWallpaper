@@ -75,7 +75,9 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc private func showExistingInstanceRequested() {
-        menuController.showSettingsWc(sender: nil)
+        Task { @MainActor in
+            menuController.showSettingsWc(sender: nil)
+        }
     }
 
     /// `true` when macOS launched the app as a login item (the open
