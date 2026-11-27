@@ -10,6 +10,7 @@ class MenuController: NSObject {
     private var statusItem: NSStatusItem?
     private var menu: NSMenu?
     private var stickItem: NSMenuItem?
+    private var todayItem: NSMenuItem?
     private let settings = Settings()
     private var descriptors = [ImageDescriptor]()
     private var selectedDescriptorIndex = 0
@@ -76,6 +77,11 @@ class MenuController: NSObject {
         refreshItem.target = self
         menu.addItem(refreshItem)
 
+        let todayItem = NSMenuItem(title: NSLocalizedString("Today", comment: "Menu item: jump back to the newest picture"), action: #selector(jumpToToday), keyEquivalent: "")
+        todayItem.target = self
+        menu.addItem(todayItem)
+        self.todayItem = todayItem
+
         menu.addItem(NSMenuItem.separator())
         
         let settingsItem = NSMenuItem(title: NSLocalizedString("Settings…", comment: "Menu item"), action: #selector(showSettingsWc), keyEquivalent: "")
@@ -134,13 +140,17 @@ class MenuController: NSObject {
         settings.stickWithCurrentPicture = newValue
         sender.state = newValue ? .on : .off
         if newValue {
-            // Pin whatever is on screen right now.
-            if let descriptor = descriptors[safe: selectedDescriptorIndex] {
+            // Pin the picture that is on the desktop right now: the
+            // remembered current start date already names it; only fall
+            // back to the menu selection if there is none.
+            if settings.currentImageStartDate == nil,
+               let descriptor = descriptors[safe: selectedDescriptorIndex] {
                 settings.currentImageStartDate = descriptor.startDate
             }
         } else {
             // Stick released: today's picture goes up right away.
             showNewestImage()
+            updateImageSelectorView(newSelectedDescriptorIndex: selectedDescriptorIndex)
         }
     }
 
@@ -182,24 +192,72 @@ class MenuController: NSObject {
     
     @MainActor
     @objc func imageSelectorViewLeftButtonAction(_ sender: NSButton) {
-        if descriptors.indices.contains(selectedDescriptorIndex - 1) == false {
+        let pos = currentPosition()
+        if pos <= 0 {
             return
         }
-        
-        selectedDescriptorIndex = selectedDescriptorIndex - 1
+
+        releaseStickForBrowsing()
+        selectedDescriptorIndex = pos - 1
         updateSelectedImage(newSelectedDescriptorIndex: selectedDescriptorIndex)
         updateImageSelectorView(newSelectedDescriptorIndex: selectedDescriptorIndex)
     }
     
     @MainActor
     @objc func imageSelectorViewRightButtonAction(_ sender: NSButton) {
-        if descriptors.indices.contains(selectedDescriptorIndex + 1) == false {
+        let pos = currentPosition()
+        if pos >= descriptors.count - 1 {
             return
         }
-        
-        selectedDescriptorIndex = selectedDescriptorIndex + 1
+
+        releaseStickForBrowsing()
+        selectedDescriptorIndex = pos + 1
         updateSelectedImage(newSelectedDescriptorIndex: selectedDescriptorIndex)
         updateImageSelectorView(newSelectedDescriptorIndex: selectedDescriptorIndex)
+    }
+
+    @MainActor
+    @objc func jumpToToday(sender: NSMenuItem) {
+        releaseStickForBrowsing()
+        showNewestImage()
+        updateImageSelectorView(newSelectedDescriptorIndex: selectedDescriptorIndex)
+    }
+
+    /// Browsing away from the pinned picture releases the pin: a
+    /// Previous / Next / Today click means "show me another day", so
+    /// Stick turns itself off and the wallpaper follows the click.
+    /// (The rule Fred settled on the Windows version.)
+    @MainActor
+    private func releaseStickForBrowsing() {
+        if settings.stickWithCurrentPicture {
+            settings.stickWithCurrentPicture = false
+            stickItem?.state = .off
+        }
+    }
+
+    /// Position of the picture currently on the desktop within the
+    /// on-disk archive (ascending by date). Single source of truth for
+    /// navigation: derived from the remembered current start date,
+    /// never from a cached index that can drift after a refresh.
+    private func currentPosition() -> Int {
+        if let cur = settings.currentImageStartDate,
+           let idx = descriptors.firstIndex(where: { $0.startDate == cur }) {
+            return idx
+        }
+        return selectedDescriptorIndex
+    }
+
+    /// Navigation greys out at the archive boundaries, recomputed from
+    /// the on-disk archive every time it is called: on the oldest valid
+    /// picture Previous is disabled; on the newest, Next and Today are
+    /// disabled. (Same rule as the Windows version.)
+    @MainActor
+    private func updateNavState() {
+        let count = descriptors.count
+        let pos = currentPosition()
+        imageSelectorView.leftButton.isEnabled = count > 0 && pos > 0
+        imageSelectorView.rightButton.isEnabled = count > 0 && pos < count - 1
+        todayItem?.isEnabled = count > 0 && pos < count - 1
     }
     
     @MainActor
@@ -260,8 +318,7 @@ class MenuController: NSObject {
         let textViewIndex = menu.index(of: imageView) + 1
         menu.insertItem(textItem, at: textViewIndex)
         
-        imageSelectorView.leftButton.isEnabled = descriptors.indices.contains(newSelectedDescriptorIndex - 1)
-        imageSelectorView.rightButton.isEnabled = descriptors.indices.contains(newSelectedDescriptorIndex + 1)
+        updateNavState()
     }
     
     private func getDescription(description: String?) -> String {
@@ -323,6 +380,17 @@ extension MenuController: UpdateManagerDelegate {
 
 extension MenuController: NSMenuDelegate {
     func menuNeedsUpdate(_ menu: NSMenu) {
+        // Reload the archive so navigation state tracks what is
+        // actually in the Photo Folder right now, and re-derive the
+        // selection from the picture on the desktop.
+        self.descriptors = Database.instance.allImageDescriptors()
+            .filter { $0.image.isOnDisk() }
+        if let cur = settings.currentImageStartDate,
+           let idx = self.descriptors.firstIndex(where: { $0.startDate == cur }) {
+            selectedDescriptorIndex = idx
+        } else if self.descriptors.isEmpty == false {
+            selectedDescriptorIndex = min(selectedDescriptorIndex, self.descriptors.count - 1)
+        }
         updateImageSelectorView(newSelectedDescriptorIndex: selectedDescriptorIndex)
     }
 }

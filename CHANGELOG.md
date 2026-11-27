@@ -1,5 +1,11 @@
 # Changelog / 更新日志
 
+## v2.0.2 — 2026-11-27
+
+- **Navigation aligned with the Windows edition (macOS) / 导航行为与 Windows 版对齐（macOS）**: the macOS edition now follows the navigation rules Fred settled on the Windows edition. (1) While "Stick With This Picture" is on, Refresh Images only downloads new pictures into the archive — the wallpaper stays on the pinned picture. (2) Browsing with Previous / Next releases the pin automatically; the wallpaper follows the click. (3) A new "Today" menu item jumps straight back to the newest picture (and also releases the pin). (4) Previous / Next / Today grey out at the archive boundaries, computed from the picture currently on the desktop and the valid wallpapers actually in the Photo Folder: on the oldest picture Previous is disabled; on the newest, Next and Today are disabled. Found and specified by Fred. / macOS 版现按 Fred 在 Windows 版定下的导航规矩走：(1)「固定当前图片」开启时，点「刷新图片」只把新图下载进档案，桌面壁纸保持钉住的那张不动；(2) 按 Previous / Next 浏览会自动取消固定，壁纸跟随点击切换；(3) 新增「今天」菜单项，一键回到最新一张（同样自动取消固定）；(4) Previous / Next /「今天」的可用状态按当前桌面图片在图片文件夹中实际有效壁纸里的位置计算：位于最旧一张时 Previous 不可按，位于最新一张时 Next 与「今天」不可按。此组问题由 Fred 发现并给出规格。
+- **Installer package (macOS) / 安装包（macOS）**: the package's authorization level is back to Admin, so installing no longer asks for Touch ID / password verification every time (2.0.1's anti-relocation packaging had raised it to Root). The anti-relocation fix itself is unchanged. / 安装包授权级别改回 Admin，安装时不再每次要求 Touch ID / 密码验证（2.0.1 防搬迁打包时被抬到 Root）；防搬迁本身不变。
+- **Windows edition / Windows 版**: version number bumped in step only; the Windows edition already followed these navigation rules. / 仅同步版本号；Windows 版原本就按此导航规矩实现。
+
 ## v2.0.1 — 2026-11-27
 
 - **Silent launch (macOS) / 静默启动（macOS）**: starting the app — manually or as a login item — now only puts the icon in the menu bar; the Settings window no longer opens on launch. It still appears from the menu, by reopening the running app, or when a duplicate launch asks the running instance to show itself. Behavior requested by Fred. / 手动打开或由登录项拉起，都只进菜单栏，不再自动弹设置窗；设置窗仍可从菜单打开，在程序运行时再次打开程序也会显示，重复启动时已运行的实例照旧应请求显示。此行为由 Fred 提出。
