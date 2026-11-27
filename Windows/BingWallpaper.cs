@@ -32,7 +32,7 @@ using Microsoft.Win32;
 [assembly: AssemblyTitle("BingWallpaper")]
 [assembly: AssemblyProduct("BingWallpaper for Windows")]
 [assembly: AssemblyVersion("2.0.2.0")]
-[assembly: AssemblyFileVersion("1.1.1.0")]
+[assembly: AssemblyFileVersion("2.0.2.0")]
 
 namespace BingWallpaperWin
 {
