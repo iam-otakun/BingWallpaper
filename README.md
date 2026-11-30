@@ -13,6 +13,12 @@ Both editions share one version number. Every release carries both platforms' as
 
 两端共用一个版本号。每个 Release 同时带两个平台的资产，各端只下载自己那份。
 
+## File naming / 文件命名
+
+A picture's file name is decided once, at the moment it is downloaded, and never changes afterwards: the name is the picture's identity in the archive, and Bing only serves recent days, so an old picture's name could not be recomputed later anyway. The file-name format setting therefore only affects pictures downloaded after the change — pictures already in the folder keep the names they arrived with.
+
+图片的文件名在下载那一刻定死、之后永不改名：名字是图片在档案里的身份，而且必应只提供最近几天的图片，旧图的名字事后也无从重算。因此「文件名格式」设置只影响更改之后新下载的图片；文件夹里已有的图片，保持它们下载时的名字。
+
 ## History / 沿革
 
 Versions before 2.0.0 were published from the per-platform repositories `BingWallpaper-for-Mac` and `BingWallpaper-for-Windows` (now archived). The two editions were merged into this single repository at v2.0.0.
