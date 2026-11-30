@@ -26,6 +26,7 @@ final class UpdateManager: @unchecked Sendable {
     private var activity: NSBackgroundActivityScheduler?
     private var pendingCompletion: NSBackgroundActivityScheduler.CompletionHandler?
     private var consecutiveFailures = 0
+    private var latestQueuedTask: Task<Void, Never>?
 
     private static let RETRY_BASE_INTERVAL: TimeInterval = 30
     private static let RETRY_MAX_INTERVAL: TimeInterval = 30 * 60
@@ -107,70 +108,113 @@ final class UpdateManager: @unchecked Sendable {
         update(completion: nil)
     }
 
+    // Updates and database resets are serialized through one queue: a
+    // new call waits for the work ahead of it instead of overlapping it.
+    // Overlapping an update with a reset used to let the reset delete
+    // descriptors the running update was still holding, and the update
+    // then crashed touching one of the deleted objects.
     @MainActor
     func update(completion: (@MainActor (UpdateOutcome) -> Void)?) {
-        logger.info("Updating")
+        enqueueSerialized { [weak self] in
+            await self?.performUpdate(completion: completion)
+        }
+    }
 
-        Task { [weak self] in
-
-            let imageEntries: [DownloadManager.ImageEntry]
-            do {
-                imageEntries = try await DownloadManager.downloadImageEntries(numberOfImages: 8)
-            } catch {
-                logger.error("Failed to download image entries with error: \(error.localizedDescription, privacy: .public)")
-                await MainActor.run { [weak self] in
-                    guard let self = self else { return }
-                    let pending = self.pendingCompletion
-                    self.pendingCompletion = nil
-                    pending?(.deferred)
-                    self.scheduleRetryAfterFailure()
-                    completion?(.failed)
-                }
+    // Deletes every stored descriptor and refills the database, queued
+    // behind any update still running so the deletion can never land
+    // while another run is using the descriptors. The completion
+    // receives nil on success or the deletion error on failure.
+    @MainActor
+    func resetDatabaseAndUpdate(completion: @escaping @MainActor (Error?) -> Void) {
+        enqueueSerialized { [weak self] in
+            guard let self = self else {
+                completion(nil)
                 return
             }
-
-           let descriptors = Database.instance.updateImageDescriptors(from: imageEntries)
-
-           let newDescriptors = descriptors
-                .filter { $0.image.isOnDisk() == false }
-
-            var successfulDownloads = 0
-            for descriptor in newDescriptors {
-                do {
-                    try await descriptor.image.downloadAndSaveToDisk()
-                    successfulDownloads += 1
-                } catch {
-                    logger.error("Failed to download and store image \(descriptor.imageUrl, privacy: .public) with error: \(error.localizedDescription, privacy: .public)")
-                }
+            logger.info("Resetting Database...")
+            let dateFormatter = DateFormatter()
+            dateFormatter.dateFormat = "yyyyMMdd"
+            do {
+                try Database.instance.deleteImageDescriptors(olderThan: dateFormatter.string(from: Date()))
+            } catch {
+                logger.error("Failed resetting Database: \(error.localizedDescription, privacy: .public)")
+                completion(error)
+                return
             }
+            await self.performUpdate(completion: nil)
+            completion(nil)
+        }
+    }
 
-            await MainActor.run { [weak self] in
-                guard let self = self else { return }
-                self.settings.lastUpdate = Date()
-                self.consecutiveFailures = 0
-                self.cleanup()
-                if newDescriptors.isEmpty == false {
-                    self.delegate?.downloadedNewImage()
-                }
+    @MainActor
+    private func enqueueSerialized(_ operation: @escaping @MainActor () async -> Void) {
+        let previous = latestQueuedTask
+        latestQueuedTask = Task {
+            await previous?.value
+            await operation()
+        }
+    }
 
-                let pending = self.pendingCompletion
-                self.pendingCompletion = nil
-                pending?(.finished)
+    @MainActor
+    private func performUpdate(completion: (@MainActor (UpdateOutcome) -> Void)?) async {
+        logger.info("Updating")
 
-                self.scheduleNextActivity()
+        let imageEntries: [DownloadManager.ImageEntry]
+        do {
+            imageEntries = try await DownloadManager.downloadImageEntries(numberOfImages: 8)
+        } catch {
+            logger.error("Failed to download image entries with error: \(error.localizedDescription, privacy: .public)")
+            let pending = pendingCompletion
+            pendingCompletion = nil
+            pending?(.deferred)
+            scheduleRetryAfterFailure()
+            completion?(.failed)
+            return
+        }
 
-                if let completion = completion {
-                    let outcome: UpdateOutcome
-                    if newDescriptors.isEmpty {
-                        outcome = .upToDate
-                    } else if successfulDownloads > 0 {
-                        outcome = .updated
-                    } else {
-                        outcome = .failed
-                    }
-                    completion(outcome)
-                }
+        let descriptors = Database.instance.updateImageDescriptors(from: imageEntries)
+
+        let newDescriptors = descriptors
+            .filter { $0.image.isOnDisk() == false }
+
+        var successfulDownloads = 0
+        for descriptor in newDescriptors {
+            // Copy the URL out before the await: the error log below used
+            // to read it off the descriptor after a failed download,
+            // which is exactly the access that crashed when the
+            // descriptor had been deleted in the meantime.
+            let imageUrl = descriptor.imageUrl
+            do {
+                try await descriptor.image.downloadAndSaveToDisk()
+                successfulDownloads += 1
+            } catch {
+                logger.error("Failed to download and store image \(imageUrl, privacy: .public) with error: \(error.localizedDescription, privacy: .public)")
             }
+        }
+
+        settings.lastUpdate = Date()
+        consecutiveFailures = 0
+        cleanup()
+        if newDescriptors.isEmpty == false {
+            delegate?.downloadedNewImage()
+        }
+
+        let pending = pendingCompletion
+        pendingCompletion = nil
+        pending?(.finished)
+
+        scheduleNextActivity()
+
+        if let completion = completion {
+            let outcome: UpdateOutcome
+            if newDescriptors.isEmpty {
+                outcome = .upToDate
+            } else if successfulDownloads > 0 {
+                outcome = .updated
+            } else {
+                outcome = .failed
+            }
+            completion(outcome)
         }
     }
 

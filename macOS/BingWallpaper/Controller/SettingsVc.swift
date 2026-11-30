@@ -104,15 +104,14 @@ class SettingsVc: NSViewController {
     }
     
     @IBAction func resetDatabaseButtonAction(_ sender: NSButton) {
-        logger.info("Resetting Database...")
-        let dateFormatter = DateFormatter()
-        dateFormatter.dateFormat = "YYYYMMdd"
-        let oldestDateStringToKeep = dateFormatter.string(from: Date())
-        
-        do {
-           try Database.instance.deleteImageDescriptors(olderThan: oldestDateStringToKeep)
-        } catch let error {
-            logger.error("Failed resetting Database: \(error.localizedDescription, privacy: .public)")
+        guard let updateManager = updateManager else { return }
+        // The button greys out while the reset (and the refill update it
+        // triggers) is queued or running, and comes back when everything
+        // is done. No success dialog by design; failures still alert.
+        sender.isEnabled = false
+        updateManager.resetDatabaseAndUpdate { [weak sender] error in
+            sender?.isEnabled = true
+            guard let error = error else { return }
             let alert = NSAlert()
             alert.messageText = NSLocalizedString("Failed to reset Database", comment: "Alert title")
             alert.informativeText = error.localizedDescription
@@ -121,8 +120,6 @@ class SettingsVc: NSViewController {
             alert.window.defaultButtonCell = updateButton.cell as? NSButtonCell
             alert.runModal()
         }
-        
-        updateManager?.update()
     }
     
     // MARK: - Private

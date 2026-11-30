@@ -32,8 +32,8 @@ using Microsoft.Win32;
 
 [assembly: AssemblyTitle("BingWallpaper")]
 [assembly: AssemblyProduct("BingWallpaper for Windows")]
-[assembly: AssemblyVersion("2.0.3.0")]
-[assembly: AssemblyFileVersion("2.0.3.0")]
+[assembly: AssemblyVersion("2.0.5.0")]
+[assembly: AssemblyFileVersion("2.0.5.0")]
 
 namespace BingWallpaperWin
 {
@@ -886,6 +886,14 @@ namespace BingWallpaperWin
         {
             Width = 320;
             Height = 146;
+            // Without a minimum size, the ToolStripControlHost measure
+            // cycle collapses this card to 60x0 (the two docked arrow
+            // buttons side by side, no height): a control that only
+            // holds docked children reports a preferred size of next
+            // to nothing before it has ever been shown, the host then
+            // applies that size back, and the card never appears in
+            // the menu at all. Found the hard way in the 2.0.4 test.
+            MinimumSize = new Size(320, 146);
             BackColor = Color.Black;
 
             PrevButton = new Button();
@@ -1121,7 +1129,8 @@ namespace BingWallpaperWin
     class TrayApp : ApplicationContext
     {
         private NotifyIcon tray;
-        private ToolStripMenuItem titleItem;
+        private ToolStripMenuItem countItem;
+        private Label titleLabel;
         private ToolStripMenuItem refreshItem;
         private ToolStripMenuItem stickItem;
         private ToolStripMenuItem updateItem;
@@ -1154,13 +1163,45 @@ namespace BingWallpaperWin
             card.PrevButton.Click += delegate { StepDay(-1); };
             card.NextButton.Click += delegate { StepDay(1); };
             var cardHost = new ToolStripControlHost(card);
+            cardHost.AutoSize = false;
+            cardHost.Size = new Size(320, 146);
             cardHost.Padding = Padding.Empty;
             cardHost.Margin = new Padding(0, 0, 0, 2);
             menu.Items.Add(cardHost);
 
-            titleItem = new ToolStripMenuItem(L.NO_IMAGE);
-            titleItem.Click += delegate { OpenCopyrightLink(); };
-            menu.Items.Add(titleItem);
+            // Position line between the card and the picture name:
+            // "X / Y" — where the current picture sits in the valid
+            // on-disk archive (see UpdateNavState). Disabled, so it
+            // renders grey and never takes a click.
+            countItem = new ToolStripMenuItem("");
+            countItem.Enabled = false;
+            countItem.TextAlign = ContentAlignment.MiddleCenter;
+            countItem.Font = new Font("Segoe UI", 8.5f);
+            menu.Items.Add(countItem);
+
+            // The title is a hosted label, not a menu item: a menu
+            // item never wraps, so a long copyright line stretched
+            // the whole menu far beyond the preview card and left a
+            // slab of white space beside the card (Fred, 2026-11-30).
+            // The label is capped at the card's width, wraps onto as
+            // many lines as it needs, and the menu grows taller
+            // instead of wider — the macOS menu's behaviour. It still
+            // opens the copyright link on click, as the item did.
+            titleLabel = new Label();
+            titleLabel.AutoSize = true;
+            titleLabel.MaximumSize = new Size(320, 0);
+            titleLabel.Text = L.NO_IMAGE;
+            titleLabel.Font = SystemFonts.MenuFont;
+            titleLabel.ForeColor = Color.FromArgb(30, 30, 30);
+            titleLabel.Cursor = Cursors.Hand;
+            titleLabel.Padding = new Padding(0, 3, 0, 3);
+            titleLabel.Click += delegate { OpenCopyrightLink(); };
+            titleLabel.MouseEnter += delegate { titleLabel.BackColor = Color.FromArgb(225, 238, 252); };
+            titleLabel.MouseLeave += delegate { titleLabel.BackColor = Color.Transparent; };
+            var titleHost = new ToolStripControlHost(titleLabel);
+            titleHost.Padding = Padding.Empty;
+            titleHost.Margin = new Padding(0, 0, 0, 2);
+            menu.Items.Add(titleHost);
 
             menu.Items.Add(new ToolStripSeparator());
 
@@ -1235,6 +1276,40 @@ namespace BingWallpaperWin
             // update surfaces as the same dialog a manual check shows.
             AppUpdate.CleanupOld();
             var ignoredCheck = CheckForUpdates(false);
+
+            // Hidden self-test, never active in normal use: with the
+            // BINGWALLPAPER_SELFTEST environment variable set, shortly
+            // after launch the tray menu is shown once, inventoried to
+            // a log and photographed to a bitmap in %TEMP%, then
+            // closed. It exists so a menu change can be verified on a
+            // test machine instead of by the first person who opens
+            // the menu (the 2.0.4 preview-card lesson).
+            if (Environment.GetEnvironmentVariable("BINGWALLPAPER_SELFTEST") == "1")
+            {
+                var selfTest = new System.Windows.Forms.Timer();
+                selfTest.Interval = 900;
+                selfTest.Tick += delegate
+                {
+                    selfTest.Stop();
+                    try
+                    {
+                        menu.Show(120, 120);
+                        Application.DoEvents();
+                        var lines = new System.Collections.Generic.List<string>();
+                        foreach (ToolStripItem it in menu.Items)
+                            lines.Add(it.GetType().Name + " Size=" + it.Size + " Visible=" + it.Visible);
+                        File.WriteAllLines(Path.Combine(Path.GetTempPath(), "bw-selftest.log"), lines.ToArray());
+                        using (var bmp = new Bitmap(menu.Width, menu.Height))
+                        {
+                            menu.DrawToBitmap(bmp, new Rectangle(0, 0, menu.Width, menu.Height));
+                            bmp.Save(Path.Combine(Path.GetTempPath(), "bw-selftest.png"), System.Drawing.Imaging.ImageFormat.Png);
+                        }
+                        menu.Close();
+                    }
+                    catch { }
+                };
+                selfTest.Start();
+            }
         }
 
         // A second launch of the exe asks this instance (through a
@@ -1300,12 +1375,12 @@ namespace BingWallpaperWin
             IndexEntry cur = CurrentEntry();
             if (cur == null)
             {
-                titleItem.Text = L.NO_IMAGE;
+                titleLabel.Text = L.NO_IMAGE;
                 card.SetImage(null);
             }
             else
             {
-                titleItem.Text = !string.IsNullOrEmpty(cur.Copyright) ? cur.Copyright : (cur.Title ?? cur.StartDate);
+                titleLabel.Text = !string.IsNullOrEmpty(cur.Copyright) ? cur.Copyright : (cur.Title ?? cur.StartDate);
                 card.SetImage(Path.Combine(Core.SaveDir, cur.FileName));
                 string head = Core.Keywords(cur.Copyright ?? "");
                 string tip = string.IsNullOrEmpty(head) ? (cur.Title ?? cur.StartDate) : head.Replace('_', ' ');
@@ -1373,7 +1448,10 @@ namespace BingWallpaperWin
         // older picture -> the card's left arrow disabled; already on
         // the newest picture -> right arrow and Today disabled.
         // Recomputed every time the menu opens, so it tracks
-        // refreshes too.
+        // refreshes too. The "X / Y" position line under the preview
+        // card reads this very same computation: the on-disk list is
+        // sorted oldest first, so X = pos + 1 (today's picture is
+        // number Y) and Y = onDisk.Count.
         private void UpdateNavState()
         {
             List<IndexEntry> index = Core.LoadIndex();
@@ -1383,6 +1461,7 @@ namespace BingWallpaperWin
                 card.PrevButton.Enabled = false;
                 card.NextButton.Enabled = false;
                 todayItem.Enabled = false;
+                countItem.Visible = false;
                 return;
             }
             int pos = onDisk.Count - 1;
@@ -1392,6 +1471,8 @@ namespace BingWallpaperWin
             card.PrevButton.Enabled = pos > 0;
             card.NextButton.Enabled = pos < onDisk.Count - 1;
             todayItem.Enabled = pos < onDisk.Count - 1;
+            countItem.Visible = true;
+            countItem.Text = string.Format(CultureInfo.InvariantCulture, "{0} / {1}", pos + 1, onDisk.Count);
         }
 
         private void StepDay(int delta)
@@ -1434,6 +1515,9 @@ namespace BingWallpaperWin
                 // Stick released: today's picture goes up right away.
                 JumpToToday();
             }
+            // Pinning changes no position, but keep the count line
+            // recomputed on every state change, like the nav buttons.
+            UpdateNavState();
         }
 
         private async Task SilentUpdate()
@@ -1558,8 +1642,20 @@ namespace BingWallpaperWin
                 using (var form = new SettingsForm())
                 {
                     // Reset Database refills the archive right away,
-                    // like the macOS button does.
-                    form.ResetRequested += delegate { var ignored = SilentUpdate(); };
+                    // like the macOS button does. Any update already
+                    // running is waited out first so the refill is not
+                    // skipped by SilentUpdate's re-entry guard; the
+                    // form's Reset button stays greyed until it is done.
+                    form.ResetRequested += async delegate
+                    {
+                        try
+                        {
+                            for (int i = 0; i < 240 && updating; i++) await Task.Delay(500);
+                            await SilentUpdate();
+                        }
+                        catch (Exception ex) { Core.Log("Reset refill failed: " + ex.Message); }
+                        form.CompleteReset();
+                    };
                     form.ShowDialog();
                 }
             }
@@ -1581,12 +1677,21 @@ namespace BingWallpaperWin
         // an update so the archive refills right away (macOS parity).
         public event Action ResetRequested;
 
+        // Called by the tray app when the reset's refill update has
+        // finished: the Reset button becomes usable again.
+        public void CompleteReset()
+        {
+            if (IsDisposed) return;
+            btnReset.Enabled = true;
+        }
+
         private RadioButton rbEnglish;
         private RadioButton rbBilingual;
         private RadioButton rbLocal;
         private ComboBox cbKeep;
         private CheckBox ckLogin;
         private Button btnPath;
+        private Button btnReset;
         private bool loading;
 
         public SettingsForm()
@@ -1677,18 +1782,25 @@ namespace BingWallpaperWin
             };
             Controls.Add(btnPath);
 
-            var btnReset = new Button();
+            btnReset = new Button();
             btnReset.Text = L.RESET_DB;
             btnReset.Left = 16; btnReset.Top = 262; btnReset.Width = 140; btnReset.Height = 28;
             btnReset.Click += delegate
             {
+                // Grey the button out while the reset (and the refill
+                // update it triggers) runs; the tray app calls
+                // CompleteReset() when everything is done. No success
+                // dialog by design; failures still show a warning.
+                btnReset.Enabled = false;
                 if (Core.ResetDatabase())
                 {
                     if (ResetRequested != null) ResetRequested();
+                    else btnReset.Enabled = true;
                 }
                 else
                 {
                     MessageBox.Show(L.RESET_FAIL, "BingWallpaper", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    btnReset.Enabled = true;
                 }
             };
             Controls.Add(btnReset);
