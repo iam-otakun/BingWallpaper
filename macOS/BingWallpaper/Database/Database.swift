@@ -98,13 +98,33 @@ class Database {
         copyrightUrlAttr.name = "copyrightUrl"
         copyrightUrlAttr.attributeType = .URIAttributeType
         copyrightUrlAttr.isOptional = false
-        
+
+        // 2.0.6: per-market copyright texts (optional, so the store
+        // migrates lightly from the pre-2.0.6 model).
+        let copyrightEnAttr = NSAttributeDescription()
+        copyrightEnAttr.name = "copyrightEn"
+        copyrightEnAttr.attributeType = .stringAttributeType
+        copyrightEnAttr.isOptional = true
+
+        let copyrightZhAttr = NSAttributeDescription()
+        copyrightZhAttr.name = "copyrightZh"
+        copyrightZhAttr.attributeType = .stringAttributeType
+        copyrightZhAttr.isOptional = true
+
+        let copyrightLocalAttr = NSAttributeDescription()
+        copyrightLocalAttr.name = "copyrightLocal"
+        copyrightLocalAttr.attributeType = .stringAttributeType
+        copyrightLocalAttr.isOptional = true
+
         entity.properties = [
             startDateAttr,
             endDateAttr,
             imageUrlAttr,
             descriptionStringAttr,
-            copyrightUrlAttr
+            copyrightUrlAttr,
+            copyrightEnAttr,
+            copyrightZhAttr,
+            copyrightLocalAttr
         ]
         
         return entity
@@ -116,9 +136,61 @@ class Database {
         return model
     }
     
+    /// 2.0.6: store the per-market copyright texts for every
+    /// descriptor those markets still serve, matched by the OHR image
+    /// key, so the menu title can follow the file-name format at
+    /// display time. Best-effort: only fields that actually change
+    /// are written, and a descriptor the markets no longer serve
+    /// keeps whatever it already has — the same "fixed at download
+    /// time" rule the file names follow.
+    @MainActor
+    func storeMarketCopyrights(en: [DownloadManager.ImageEntry], zh: [DownloadManager.ImageEntry], local: [DownloadManager.ImageEntry]) {
+        let managedContext = persistentContainer.viewContext
+
+        func entry(in entries: [DownloadManager.ImageEntry], forKey key: String) -> DownloadManager.ImageEntry? {
+            entries.first {
+                FileNameResolver.imageKey(from: $0.url) == key ||
+                FileNameResolver.imageKey(from: "https://www.bing.com" + $0.url) == key
+            }
+        }
+
+        var changed = false
+        for descriptor in allImageDescriptors() {
+            guard let key = FileNameResolver.imageKey(from: descriptor.imageUrl.absoluteString) else { continue }
+            if let e = entry(in: en, forKey: key), descriptor.copyrightEn != e.copyright {
+                descriptor.copyrightEn = e.copyright
+                changed = true
+            }
+            if let e = entry(in: zh, forKey: key), descriptor.copyrightZh != e.copyright {
+                descriptor.copyrightZh = e.copyright
+                changed = true
+            }
+            if let e = entry(in: local, forKey: key), descriptor.copyrightLocal != e.copyright {
+                descriptor.copyrightLocal = e.copyright
+                changed = true
+            }
+        }
+
+        if changed {
+            do {
+                try managedContext.save()
+            } catch let error as NSError {
+                logger.error("Could not save market copyrights. \(error, privacy: .public), \(error.userInfo, privacy: .public)")
+            }
+        }
+    }
+
     lazy var persistentContainer: NSPersistentContainer = {
         let container = NSPersistentContainer(name: "DataModel", managedObjectModel: managedObjectModel())
-        
+
+        // The model is built in code; adding the optional 2.0.6
+        // attributes changes its hash, so existing stores need
+        // automatic lightweight migration instead of failing to open.
+        if let description = container.persistentStoreDescriptions.first {
+            description.shouldMigrateStoreAutomatically = true
+            description.shouldInferMappingModelAutomatically = true
+        }
+
         container.loadPersistentStores(completionHandler: { _, error in
             if let error = error as NSError? {
                 fatalError("Unresolved error \(error), \(error.userInfo)")

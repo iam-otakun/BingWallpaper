@@ -32,8 +32,8 @@ using Microsoft.Win32;
 
 [assembly: AssemblyTitle("BingWallpaper")]
 [assembly: AssemblyProduct("BingWallpaper for Windows")]
-[assembly: AssemblyVersion("2.0.5.0")]
-[assembly: AssemblyFileVersion("2.0.5.0")]
+[assembly: AssemblyVersion("2.0.6.0")]
+[assembly: AssemblyFileVersion("2.0.6.0")]
 
 namespace BingWallpaperWin
 {
@@ -63,6 +63,12 @@ namespace BingWallpaperWin
         public string Copyright { get; set; }
         public string CopyrightLink { get; set; }
         public string Title { get; set; }
+        // 2.0.6: the full copyright text captured per market at update
+        // time, so the menu title can follow the file-name format at
+        // display time. Null for pictures the markets no longer serve.
+        public string CopyrightEn { get; set; }    // en-US market
+        public string CopyrightZh { get; set; }    // zh-CN market
+        public string CopyrightLocal { get; set; } // LocalMarket() market
         public string Key { get; set; }            // OHR image key of the downloaded photo (null in pre-1.0.6 indexes)
     }
 
@@ -309,6 +315,12 @@ namespace BingWallpaperWin
         private static HttpClient MakeClient()
         {
             ServicePointManager.SecurityProtocol = SecurityProtocolType.Tls12;
+            // The framework default of 2 concurrent connections per
+            // host starved this app's bursts of feed requests (they
+            // queued behind each other and some timed out — a timed-
+            // out market fetch used to cost a picture its proper
+            // file name, permanently; found with Fred, 2026-11-30).
+            ServicePointManager.DefaultConnectionLimit = 8;
             var client = new HttpClient();
             client.DefaultRequestHeaders.UserAgent.ParseAdd(
                 "Mozilla/5.0 (Windows NT 10.0; Win64; x64) BingWallpaper/1.0");
@@ -413,61 +425,192 @@ namespace BingWallpaperWin
         // FileNameResolver: markets are matched by the OHR image key,
         // the name's date is the matched market entry's own date, the
         // bilingual name requires the en-US match (its date and Chinese
-        // keywords come from the zh-CN entry), and any miss falls back
-        // to the bare <startdate>.jpg — permanently, exactly like macOS
-        // (no later renaming, no home-made fallback names), so naming
-        // never fails a download.
-        public static async Task<string> ResolveFileName(BingImage entry, FileNameFormat format)
+        // keywords come from the zh-CN entry), so naming never fails a
+        // download. A miss (market unreachable or no match) yields the
+        // bare <startdate>.jpg — but since 2.0.6 that is a PLACEHOLDER,
+        // not a name (Fred's call, 2026-11-30, after a flaky update
+        // burned two pictures with it): a later update whose markets
+        // do match renames the file to the proper name. Proper names
+        // themselves are still never changed.
+        public static string ResolveFileName(BingImage entry, FileNameFormat format, Markets mk)
         {
-            string fallback = entry.startdate + ".jpg";
-            string key = ImageKey(entry.url);
-            if (key == null) return fallback;
+            return ResolveByKey(ImageKey(entry.url), entry.startdate, format, mk)
+                ?? (entry.startdate + ".jpg");
+        }
+
+        // True while an entry still carries its bare-date placeholder.
+        public static bool IsPlaceholder(IndexEntry ie)
+        {
+            return ie != null && ie.FileName == ie.StartDate + ".jpg";
+        }
+
+        // The proper name for an image key, or null when the markets
+        // at hand cannot produce one (unreachable or no match).
+        public static string ResolveByKey(string key, string startdate, FileNameFormat format, Markets mk)
+        {
+            if (key == null) return null;
+            if (format == FileNameFormat.English)
+            {
+                if (mk.En == null) return null;
+                BingImage m = Match(mk.En, key);
+                if (m == null) return null;
+                return BuildName(m.startdate, Keywords(m.copyright));
+            }
+            else if (format == FileNameFormat.Bilingual)
+            {
+                // A market that failed to load means the bilingual
+                // name cannot be formed faithfully; the caller keeps
+                // (or gives) the bare-date placeholder instead.
+                if (mk.En == null || mk.Zh == null) return null;
+                BingImage enEntry = Match(mk.En, key);
+                if (enEntry == null) return null;
+                string kwEn = Keywords(enEntry.copyright);
+                BingImage zhEntry = Match(mk.Zh, key);
+                if (zhEntry != null)
+                {
+                    // Same rule as bing-wallpaper.sh and the macOS
+                    // resolver: the date and the Chinese keywords
+                    // come from the Chinese-market entry for this
+                    // very image, the English keywords follow after
+                    // a hyphen.
+                    string kwZh = Keywords(zhEntry.copyright);
+                    string name = "Bing_" + DashedDate(zhEntry.startdate);
+                    if (!string.IsNullOrEmpty(kwZh)) name += "_" + kwZh;
+                    if (!string.IsNullOrEmpty(kwEn)) name += string.IsNullOrEmpty(kwZh) ? "_" + kwEn : "-" + kwEn;
+                    return name + ".jpg";
+                }
+                return BuildName(enEntry.startdate, kwEn);
+            }
+            else
+            {
+                List<BingImage> local = LocalFeed(mk);
+                if (local == null) return null;
+                BingImage m = Match(local, key);
+                if (m == null) return null;
+                return BuildName(m.startdate, Keywords(m.copyright));
+            }
+        }
+
+        // Rename any on-disk placeholder files whose proper names
+        // this update's markets can now resolve (see ResolveFileName
+        // for the rule). Best-effort: a name that is taken, or a
+        // file that will not move, simply stays a placeholder for
+        // the next update to retry.
+        private static void HealPlaceholderNames(List<IndexEntry> index, Markets mk)
+        {
+            bool changed = false;
+            foreach (IndexEntry ie in index)
+            {
+                if (!IsPlaceholder(ie) || !IsOnDisk(ie)) continue;
+                string proper = ResolveByKey(ie.Key, ie.StartDate, Settings.Format, mk);
+                if (proper == null || proper == ie.FileName) continue;
+                string oldPath = Path.Combine(SaveDir, ie.FileName);
+                string newPath = Path.Combine(SaveDir, proper);
+                if (File.Exists(newPath)) continue;
+                try
+                {
+                    File.Move(oldPath, newPath);
+                    Log("Renamed placeholder " + ie.FileName + " -> " + proper);
+                    ie.FileName = proper;
+                    changed = true;
+                }
+                catch (Exception ex)
+                {
+                    Log("Placeholder rename failed for " + ie.StartDate + ": " + ex.Message);
+                }
+            }
+            if (changed) SaveIndex(index);
+        }
+
+        // The three market feeds an update needs, fetched ONCE and
+        // shared by title capture and file-name resolution. Until
+        // 2.0.6 each picture's name resolution fetched en-US and
+        // zh-CN again for itself — a burst of a dozen requests per
+        // update, of which any single failure silently cost that
+        // picture its proper name (the resolver's fallback is a
+        // bare-date name, and names are permanent). One fetch per
+        // market, retried once, also makes every consumer in the
+        // update see the same data.
+        public class Markets
+        {
+            public List<BingImage> En;
+            public List<BingImage> Zh;
+            public List<BingImage> Local;
+        }
+
+        private static async Task<List<BingImage>> FetchMarket(int count, string market)
+        {
+            for (int attempt = 0; attempt < 2; attempt++)
+            {
+                List<BingImage> result = null;
+                Exception failure = null;
+                try { result = await FetchEntries(count, market).ConfigureAwait(false); }
+                catch (Exception ex) { failure = ex; }
+                if (failure == null) return result;
+                if (attempt == 1) Log("Market fetch failed (" + market + "): " + failure.Message);
+                else await Task.Delay(1500).ConfigureAwait(false);
+            }
+            return null;
+        }
+
+        public static async Task<Markets> FetchMarkets()
+        {
+            var mk = new Markets();
+            mk.En = await FetchMarket(8, "en-US").ConfigureAwait(false);
+            mk.Zh = await FetchMarket(9, "zh-CN").ConfigureAwait(false);
+            string lm = LocalMarket();
+            if (lm != "en-US" && lm != "zh-CN")
+                mk.Local = await FetchMarket(8, lm).ConfigureAwait(false);
+            return mk;
+        }
+
+        // The feed that serves the local market: the en-US or zh-CN
+        // list itself when the local market is one of those.
+        public static List<BingImage> LocalFeed(Markets mk)
+        {
+            string lm = LocalMarket();
+            if (lm == "en-US") return mk.En;
+            if (lm == "zh-CN") return mk.Zh;
+            return mk.Local;
+        }
+
+        // 2.0.6 (Fred): capture the full copyright text in the en-US,
+        // zh-CN and local markets for every index entry those markets
+        // still serve, so the menu title can follow the file-name
+        // format / app language at display time. The filename resolver
+        // already fetched these markets per picture and threw the
+        // texts away; the primary feed alone stores only one language
+        // (whichever Bing guessed from the exit IP), which is why the
+        // title used to ignore the format setting entirely. Fetched
+        // once per update, matched by OHR key, best-effort: any
+        // failure leaves stored texts untouched and never fails the
+        // update. Pictures older than the markets' window keep what
+        // they have — the same "fixed at download time" rule the
+        // file names follow.
+        public static async Task CaptureTitles(List<IndexEntry> index, Markets mk)
+        {
             try
             {
-                if (format == FileNameFormat.English)
+                List<BingImage> en = mk.En, zh = mk.Zh, local = mk.Local;
+                string lm = LocalMarket();
+                if (lm != "en-US" && lm != "zh-CN")
                 {
-                    List<BingImage> en = await FetchEntries(8, "en-US").ConfigureAwait(false);
-                    BingImage m = Match(en, key);
-                    if (m == null) return fallback;
-                    return BuildName(m.startdate, Keywords(m.copyright));
+                    try { local = await FetchEntries(8, lm).ConfigureAwait(false); } catch { }
                 }
-                else if (format == FileNameFormat.Bilingual)
+                foreach (IndexEntry ie in index)
                 {
-                    Task<List<BingImage>> tEn = FetchEntries(8, "en-US");
-                    Task<List<BingImage>> tZh = FetchEntries(9, "zh-CN");
-                    List<BingImage> en = await tEn.ConfigureAwait(false);
-                    List<BingImage> zh = await tZh.ConfigureAwait(false);
-                    BingImage enEntry = Match(en, key);
-                    if (enEntry == null) return fallback;
-                    string kwEn = Keywords(enEntry.copyright);
-                    BingImage zhEntry = Match(zh, key);
-                    if (zhEntry != null)
-                    {
-                        // Same rule as bing-wallpaper.sh and the macOS
-                        // resolver: the date and the Chinese keywords
-                        // come from the Chinese-market entry for this
-                        // very image, the English keywords follow after
-                        // a hyphen.
-                        string kwZh = Keywords(zhEntry.copyright);
-                        string name = "Bing_" + DashedDate(zhEntry.startdate);
-                        if (!string.IsNullOrEmpty(kwZh)) name += "_" + kwZh;
-                        if (!string.IsNullOrEmpty(kwEn)) name += string.IsNullOrEmpty(kwZh) ? "_" + kwEn : "-" + kwEn;
-                        return name + ".jpg";
-                    }
-                    return BuildName(enEntry.startdate, kwEn);
-                }
-                else
-                {
-                    List<BingImage> local = await FetchEntries(8, LocalMarket()).ConfigureAwait(false);
-                    BingImage m = Match(local, key);
-                    if (m == null) return fallback;
-                    return BuildName(m.startdate, Keywords(m.copyright));
+                    if (string.IsNullOrEmpty(ie.Key)) continue;
+                    BingImage m;
+                    if (en != null && (m = Match(en, ie.Key)) != null) ie.CopyrightEn = m.copyright;
+                    if (zh != null && (m = Match(zh, ie.Key)) != null) ie.CopyrightZh = m.copyright;
+                    if (local != null && (m = Match(local, ie.Key)) != null) ie.CopyrightLocal = m.copyright;
+                    if (lm == "en-US" && ie.CopyrightEn != null) ie.CopyrightLocal = ie.CopyrightEn;
+                    else if (lm == "zh-CN" && ie.CopyrightZh != null) ie.CopyrightLocal = ie.CopyrightZh;
                 }
             }
             catch (Exception ex)
             {
-                Log("ResolveFileName failed for " + entry.startdate + ": " + ex.Message);
-                return fallback;
+                Log("CaptureTitles failed: " + ex.Message);
             }
         }
 
@@ -519,6 +662,10 @@ namespace BingWallpaperWin
                 }
             }
 
+            Markets mk = await FetchMarkets().ConfigureAwait(false);
+            await CaptureTitles(index, mk).ConfigureAwait(false);
+            HealPlaceholderNames(index, mk);
+
             var newEntries = new List<BingImage>();
             foreach (BingImage e in entries)
             {
@@ -532,9 +679,9 @@ namespace BingWallpaperWin
                 try
                 {
                     IndexEntry ie = Find(index, e.startdate);
-                    if (string.IsNullOrEmpty(ie.FileName))
+                    if (string.IsNullOrEmpty(ie.FileName) || IsPlaceholder(ie))
                     {
-                        ie.FileName = await ResolveFileName(e, Settings.Format).ConfigureAwait(false);
+                        ie.FileName = ResolveFileName(e, Settings.Format, mk);
                         SaveIndex(index); // remember the name first, like macOS
                     }
                     byte[] data = await DownloadBinary(ImageUrl(e)).ConfigureAwait(false);
@@ -1129,7 +1276,8 @@ namespace BingWallpaperWin
     class TrayApp : ApplicationContext
     {
         private NotifyIcon tray;
-        private ToolStripMenuItem countItem;
+        private Label countLabel;
+        private ToolStripControlHost countHost;
         private Label titleLabel;
         private ToolStripMenuItem refreshItem;
         private ToolStripMenuItem stickItem;
@@ -1171,13 +1319,24 @@ namespace BingWallpaperWin
 
             // Position line between the card and the picture name:
             // "X / Y" — where the current picture sits in the valid
-            // on-disk archive (see UpdateNavState). Disabled, so it
-            // renders grey and never takes a click.
-            countItem = new ToolStripMenuItem("");
-            countItem.Enabled = false;
-            countItem.TextAlign = ContentAlignment.MiddleCenter;
-            countItem.Font = new Font("Segoe UI", 8.5f);
-            menu.Items.Add(countItem);
+            // on-disk archive (see UpdateNavState). A hosted label,
+            // not a menu item: a disabled menu item's text rendered
+            // left-aligned no matter what TextAlign said, while the
+            // macOS counter is a centred label — Fred asked for the
+            // two to match (2026-11-30), so both are now a grey
+            // label as wide as the card with the text centred in it.
+            countLabel = new Label();
+            countLabel.AutoSize = false;
+            countLabel.Size = new Size(320, 18);
+            countLabel.TextAlign = ContentAlignment.MiddleCenter;
+            countLabel.Font = new Font("Segoe UI", 8.5f);
+            countLabel.ForeColor = Color.FromArgb(100, 100, 100);
+            countHost = new ToolStripControlHost(countLabel);
+            countHost.AutoSize = false;
+            countHost.Size = new Size(320, 18);
+            countHost.Padding = Padding.Empty;
+            countHost.Margin = new Padding(0, 0, 0, 2);
+            menu.Items.Add(countHost);
 
             // The title is a hosted label, not a menu item: a menu
             // item never wraps, so a long copyright line stretched
@@ -1298,6 +1457,8 @@ namespace BingWallpaperWin
                         var lines = new System.Collections.Generic.List<string>();
                         foreach (ToolStripItem it in menu.Items)
                             lines.Add(it.GetType().Name + " Size=" + it.Size + " Visible=" + it.Visible);
+                        lines.Add("TitleLabel Text=" + titleLabel.Text);
+                        lines.Add("CountLabel Text=" + countLabel.Text);
                         File.WriteAllLines(Path.Combine(Path.GetTempPath(), "bw-selftest.log"), lines.ToArray());
                         using (var bmp = new Bitmap(menu.Width, menu.Height))
                         {
@@ -1366,6 +1527,74 @@ namespace BingWallpaperWin
             return found ?? onDisk[onDisk.Count - 1];
         }
 
+        // 2.0.6 (Fred): the title shown follows the file-name format
+        // picked in Settings — English shows the en-US text, Bilingual
+        // stacks the zh-CN text over the en-US text, Local shows the
+        // local-market text. The format's own default already follows
+        // the system language, so an untouched install shows the title
+        // in the app's language. A picture whose per-market texts were
+        // never captured (older than the markets' window) falls back
+        // to the stored Copyright, as before.
+        private static string DisplayTitle(IndexEntry e)
+        {
+            switch (Settings.Format)
+            {
+                case FileNameFormat.Bilingual:
+                {
+                    // Both descriptions, the credit once — the
+                    // macOS menu's layout. Joining the two full
+                    // strings printed the "(© ...)" credit twice,
+                    // once under each language (Fred, 2026-11-30).
+                    string zhDesc, zhCredit, enDesc, enCredit;
+                    SplitTitle(FirstText(e.CopyrightZh, e.Copyright), out zhDesc, out zhCredit);
+                    SplitTitle(FirstText(e.CopyrightEn, e.Copyright), out enDesc, out enCredit);
+                    var parts = new List<string>();
+                    if (!string.IsNullOrEmpty(zhDesc)) parts.Add(zhDesc);
+                    if (!string.IsNullOrEmpty(enDesc) && enDesc != zhDesc) parts.Add(enDesc);
+                    string credit = !string.IsNullOrEmpty(enCredit) ? enCredit : zhCredit;
+                    if (!string.IsNullOrEmpty(credit)) parts.Add(credit);
+                    if (parts.Count > 0) return string.Join("\n", parts.ToArray());
+                    break;
+                }
+                case FileNameFormat.English:
+                    return ComposeTitle(FirstText(e.CopyrightEn, e.Copyright));
+                default: // Local
+                    return ComposeTitle(FirstText(e.CopyrightLocal, e.Copyright));
+            }
+            return ComposeTitle(e.Copyright);
+        }
+
+        private static string FirstText(string preferred, string fallback)
+        {
+            return string.IsNullOrEmpty(preferred) ? fallback : preferred;
+        }
+
+        // One market's title as the menu shows it: the description,
+        // then the credit on its own line without its parentheses —
+        // the macOS menu's two rows, in a single label.
+        private static string ComposeTitle(string full)
+        {
+            string desc, credit;
+            SplitTitle(full, out desc, out credit);
+            if (string.IsNullOrEmpty(desc)) return full;
+            return string.IsNullOrEmpty(credit) ? desc : desc + "\n" + credit;
+        }
+
+        // Split a full Bing copyright string at its first "(":
+        // everything before it is the description; the rest is the
+        // credit, with the wrapping parentheses stripped.
+        private static void SplitTitle(string full, out string desc, out string credit)
+        {
+            desc = (full ?? "").Trim();
+            credit = "";
+            int paren = desc.IndexOf('(');
+            if (paren >= 0)
+            {
+                credit = desc.Substring(paren).Trim().Trim('(', ')').Trim();
+                desc = desc.Substring(0, paren).Trim();
+            }
+        }
+
         // Refresh the menu header: the preview card shows the current
         // picture, the text line under it carries the picture's full
         // description + copyright (the macOS menu's second row), and
@@ -1380,9 +1609,10 @@ namespace BingWallpaperWin
             }
             else
             {
-                titleLabel.Text = !string.IsNullOrEmpty(cur.Copyright) ? cur.Copyright : (cur.Title ?? cur.StartDate);
+                string displayTitle = DisplayTitle(cur);
+                titleLabel.Text = !string.IsNullOrEmpty(displayTitle) ? displayTitle : (cur.Title ?? cur.StartDate);
                 card.SetImage(Path.Combine(Core.SaveDir, cur.FileName));
-                string head = Core.Keywords(cur.Copyright ?? "");
+                string head = Core.Keywords(displayTitle ?? "");
                 string tip = string.IsNullOrEmpty(head) ? (cur.Title ?? cur.StartDate) : head.Replace('_', ' ');
                 string trayText = "BingWallpaper - " + tip;
                 if (trayText.Length >= 64) trayText = trayText.Substring(0, 63);
@@ -1461,7 +1691,7 @@ namespace BingWallpaperWin
                 card.PrevButton.Enabled = false;
                 card.NextButton.Enabled = false;
                 todayItem.Enabled = false;
-                countItem.Visible = false;
+                countHost.Visible = false;
                 return;
             }
             int pos = onDisk.Count - 1;
@@ -1471,8 +1701,8 @@ namespace BingWallpaperWin
             card.PrevButton.Enabled = pos > 0;
             card.NextButton.Enabled = pos < onDisk.Count - 1;
             todayItem.Enabled = pos < onDisk.Count - 1;
-            countItem.Visible = true;
-            countItem.Text = string.Format(CultureInfo.InvariantCulture, "{0} / {1}", pos + 1, onDisk.Count);
+            countHost.Visible = true;
+            countLabel.Text = string.Format(CultureInfo.InvariantCulture, "{0} / {1}", pos + 1, onDisk.Count);
         }
 
         private void StepDay(int delta)

@@ -8,6 +8,12 @@ public final class ImageDescriptor: NSManagedObject {
     @NSManaged var imageUrl: URL
     @NSManaged var descriptionString: String
     @NSManaged var copyrightUrl: URL
+    // 2.0.6: the full copyright text captured per market at update
+    // time, so the menu title can follow the file-name format at
+    // display time. Nil for pictures the markets no longer serve.
+    @NSManaged var copyrightEn: String?
+    @NSManaged var copyrightZh: String?
+    @NSManaged var copyrightLocal: String?
     lazy var image: Image = {
         return Image(descriptor: self)
     }()

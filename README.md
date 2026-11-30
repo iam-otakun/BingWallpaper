@@ -17,7 +17,11 @@ Both editions share one version number. Every release carries both platforms' as
 
 A picture's file name is decided once, at the moment it is downloaded, and never changes afterwards: the name is the picture's identity in the archive, and Bing only serves recent days, so an old picture's name could not be recomputed later anyway. The file-name format setting therefore only affects pictures downloaded after the change — pictures already in the folder keep the names they arrived with.
 
+One exception: if the market data needed to form a proper name cannot be fetched at download time, the picture is saved under a bare-date placeholder name (such as 20261130.jpg). A placeholder is not a name — a later update renames the file to its proper name as soon as the markets can be matched. Proper names are never changed.
+
 图片的文件名在下载那一刻定死、之后永不改名：名字是图片在档案里的身份，而且必应只提供最近几天的图片，旧图的名字事后也无从重算。因此「文件名格式」设置只影响更改之后新下载的图片；文件夹里已有的图片，保持它们下载时的名字。
+
+唯一的例外：若下载那一刻取不到拼正式名所需的市场数据，图片会先以裸日期占位名保存（如 20261130.jpg）。占位名不算定名——日后某次更新市场配得上，就会把文件改成正式名。正式名永不更改。
 
 ## History / 沿革
 

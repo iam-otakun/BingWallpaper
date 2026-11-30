@@ -18,6 +18,7 @@ class MenuController: NSObject {
     var updateManager: UpdateManager?
     private static let IMAGE_VIEW_TAG = 6
     private static let TEXT_VIEW_TAG = 7
+    private static let COUNTER_VIEW_TAG = 8
     private lazy var settingsWc = SettingsWc.instance()
     
     // MARK: - UI setup
@@ -305,22 +306,85 @@ class MenuController: NSObject {
         let textItem = NSMenuItem(title: "", action: nil, keyEquivalent: "")
         textItem.tag = MenuController.TEXT_VIEW_TAG
         let textView = TextView(frame: CGRect(x: 0, y: 0, width: menu.size.width, height: 0))
-        textView.descriptionLabel.stringValue = getDescription(description: descriptor?.descriptionString)
-        textView.copyrightLabel.stringValue = getCopyright(description: descriptor?.descriptionString)
+        let texts = displayTexts(for: descriptor)
+        textView.descriptionLabel.stringValue = texts.description
+        textView.copyrightLabel.stringValue = texts.copyright
         textView.button.action = #selector(textItemAction)
         textView.button.target = self
         textItem.view = textView
-        
+
         if let oldTextItem = menu.item(withTag: MenuController.TEXT_VIEW_TAG) {
             menu.removeItem(oldTextItem)
         }
         let imageView = menu.item(withTag: MenuController.IMAGE_VIEW_TAG)!
         let textViewIndex = menu.index(of: imageView) + 1
         menu.insertItem(textItem, at: textViewIndex)
-        
+
+        // 2.0.6: the X / Y position counter between the picture and
+        // its title, mirroring the Windows menu — X is the current
+        // picture's position in the on-disk archive (oldest first),
+        // Y the archive's size. It reads the same position source as
+        // the navigation greying (currentPosition()), so the two can
+        // never disagree.
+        let counterItem = NSMenuItem(title: "", action: nil, keyEquivalent: "")
+        counterItem.tag = MenuController.COUNTER_VIEW_TAG
+        let counterLabel = NSTextField(labelWithString: "")
+        counterLabel.font = NSFont.systemFont(ofSize: 11)
+        counterLabel.textColor = .secondaryLabelColor
+        counterLabel.alignment = .center
+        if descriptors.isEmpty == false {
+            counterLabel.stringValue = "\(currentPosition() + 1) / \(descriptors.count)"
+        }
+        let counterView = NSView(frame: CGRect(x: 0, y: 0, width: menu.size.width, height: 18))
+        counterLabel.frame = counterView.bounds
+        counterLabel.autoresizingMask = [.width]
+        counterView.addSubview(counterLabel)
+        counterItem.view = counterView
+
+        if let oldCounterItem = menu.item(withTag: MenuController.COUNTER_VIEW_TAG) {
+            menu.removeItem(oldCounterItem)
+        }
+        menu.insertItem(counterItem, at: menu.index(of: imageView) + 1)
+
         updateNavState()
     }
     
+    /// 2.0.6 (Fred): the title follows the file-name format picked in
+    /// Settings — English shows the en-US text, Local the local-market
+    /// text (the format's default already follows the system language,
+    /// so an untouched install shows the title in the app's language),
+    /// and Bilingual stacks the Chinese description over the English
+    /// one. The credit line names people and outlets rather than
+    /// language, so Bilingual shows the English-market credit once.
+    /// A picture whose per-market texts were never captured (older
+    /// than the markets' window) falls back to the stored
+    /// descriptionString, as before. Long titles wrap inside the
+    /// card's width; the menu grows taller, never wider.
+    private func displayTexts(for descriptor: ImageDescriptor?) -> (description: String, copyright: String) {
+        guard let descriptor else { return ("", "") }
+        let fallback = descriptor.descriptionString
+        switch settings.fileNameFormat {
+        case .english:
+            let text = descriptor.copyrightEn ?? fallback
+            return (getDescription(description: text), getCopyright(description: text))
+        case .local:
+            let text = descriptor.copyrightLocal ?? fallback
+            return (getDescription(description: text), getCopyright(description: text))
+        case .bilingual:
+            let zhText = descriptor.copyrightZh ?? fallback
+            let enText = descriptor.copyrightEn ?? fallback
+            var parts = [getDescription(description: zhText), getDescription(description: enText)]
+                .filter { $0.isEmpty == false }
+            if parts.count == 2 && parts[0] == parts[1] {
+                // Both markets answered with the same text (e.g. the
+                // request exited from an IP Bing maps to one market):
+                // stacking it twice would just look like a bug.
+                parts.removeLast()
+            }
+            return (parts.joined(separator: "\n"), getCopyright(description: enText))
+        }
+    }
+
     private func getDescription(description: String?) -> String {
         if description == nil { return "" }
         return String(description?.split(separator: "(").first ?? "")

@@ -155,6 +155,30 @@ final class UpdateManager: @unchecked Sendable {
         }
     }
 
+    // 2.0.6: fetch the en-US, zh-CN and local-market entry lists once
+    // per update and store their copyright texts on the descriptors
+    // they match. The filename resolver already fetched these markets
+    // per picture and threw the texts away; the primary feed alone
+    // stores only one language (whichever Bing guessed from the exit
+    // IP), which is why the menu title used to ignore the file-name
+    // format entirely. Best-effort: a failed fetch simply leaves the
+    // stored texts untouched.
+    private func captureMarketCopyrights() async {
+        func fetch(_ numberOfImages: Int, _ market: String) async -> [DownloadManager.ImageEntry] {
+            (try? await DownloadManager.downloadImageEntries(numberOfImages: numberOfImages, market: market)) ?? []
+        }
+        async let en = fetch(8, "en-US")
+        async let zh = fetch(9, "zh-CN")
+        let localMarket = FileNameResolver.localMarket()
+        async let local = (localMarket == "en-US" || localMarket == "zh-CN") ? [] : fetch(8, localMarket)
+        let enEntries = await en
+        let zhEntries = await zh
+        var localEntries = await local
+        if localMarket == "en-US" { localEntries = enEntries }
+        if localMarket == "zh-CN" { localEntries = zhEntries }
+        await Database.instance.storeMarketCopyrights(en: enEntries, zh: zhEntries, local: localEntries)
+    }
+
     @MainActor
     private func performUpdate(completion: (@MainActor (UpdateOutcome) -> Void)?) async {
         logger.info("Updating")
@@ -173,6 +197,8 @@ final class UpdateManager: @unchecked Sendable {
         }
 
         let descriptors = Database.instance.updateImageDescriptors(from: imageEntries)
+
+        await captureMarketCopyrights()
 
         let newDescriptors = descriptors
             .filter { $0.image.isOnDisk() == false }
