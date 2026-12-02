@@ -202,6 +202,16 @@ public class Settings {
         }
     }
 
+    /// The interface language (2.0.7): "" follows the system,
+    /// otherwise "zh-Hans" or "en". The Settings pane applies it
+    /// through the standard AppleLanguages default and relaunches,
+    /// the same mechanism as the system's own per-app language
+    /// choice. Mirrors the Windows UILanguage.
+    var uiLanguage: String {
+        get { defaults.string(forKey: Settings.UI_LANGUAGE) ?? "" }
+        set { defaults.set(newValue, forKey: Settings.UI_LANGUAGE) }
+    }
+
     /// Start date (`yyyyMMdd`) of the image currently set as wallpaper.
     /// Remembered so the pinned picture survives an app relaunch.
     var currentImageStartDate: String? {
@@ -222,6 +232,7 @@ public class Settings {
     private static let FILE_NAME_MAP = "FILE_NAME_MAP"
     private static let STICK_WITH_CURRENT_PICTURE = "STICK_WITH_CURRENT_PICTURE"
     private static let CURRENT_IMAGE_START_DATE = "CURRENT_IMAGE_START_DATE"
+    private static let UI_LANGUAGE = "UILanguage"
 }
 
 /// The user-selectable naming scheme for downloaded wallpaper files.

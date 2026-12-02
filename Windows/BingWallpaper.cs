@@ -32,8 +32,8 @@ using Microsoft.Win32;
 
 [assembly: AssemblyTitle("BingWallpaper")]
 [assembly: AssemblyProduct("BingWallpaper for Windows")]
-[assembly: AssemblyVersion("2.0.6.0")]
-[assembly: AssemblyFileVersion("2.0.6.0")]
+[assembly: AssemblyVersion("2.0.7.0")]
+[assembly: AssemblyFileVersion("2.0.7.0")]
 
 namespace BingWallpaperWin
 {
@@ -142,6 +142,15 @@ namespace BingWallpaperWin
             set { SetInt("FileNameFormat", (int)value); }
         }
 
+        // UI language pinned in Settings: "" follows the system,
+        // "zh-Hans" / "en" pin the interface language (2.0.7 — the
+        // three-app rule NASA-APOD 2.1.0 set). Read live every time.
+        public static string UILanguage
+        {
+            get { return GetString("UILanguage", ""); }
+            set { SetString("UILanguage", value); }
+        }
+
         // Custom photo folder chosen in Settings; empty = the default
         // Pictures\bing-wallpapers (mirrors macOS imageDownloadPath).
         public static string SaveDirPath
@@ -167,6 +176,16 @@ namespace BingWallpaperWin
         {
             get { return GetInt("StickEnabled", 0) != 0; }
             set { SetInt("StickEnabled", value ? 1 : 0); }
+        }
+
+        // Check GitHub for a newer release once per launch (default
+        // on); the Settings checkbox, with the same wording and the
+        // same ask-then-install flow as NetworkSwitch (Fred,
+        // 2026-12-02: the three brothers alike).
+        public static bool AutoUpdateCheck
+        {
+            get { return GetInt("AutoUpdateCheck", 1) != 0; }
+            set { SetInt("AutoUpdateCheck", value ? 1 : 0); }
         }
 
         public static DateTime LastUpdate
@@ -1043,13 +1062,22 @@ namespace BingWallpaperWin
             MinimumSize = new Size(320, 146);
             BackColor = Color.Black;
 
+            // Arrow bars: white ground, dark arrows — the swap Fred
+            // asked for on 2026-12-01. The menu around the card is
+            // white, so dark bars read as two black slabs pasted on
+            // it; white bars blend into the menu and the picture
+            // sits in the middle on its own. A light grey on hover
+            // still marks the bar as clickable.
             PrevButton = new Button();
             PrevButton.Text = "◀";
             PrevButton.Dock = DockStyle.Left;
             PrevButton.Width = 30;
             PrevButton.FlatStyle = FlatStyle.Flat;
-            PrevButton.BackColor = Color.FromArgb(45, 45, 45);
-            PrevButton.ForeColor = Color.White;
+            PrevButton.BackColor = Color.White;
+            PrevButton.ForeColor = Color.FromArgb(45, 45, 45);
+            PrevButton.FlatAppearance.BorderSize = 0;
+            PrevButton.FlatAppearance.MouseOverBackColor = Color.FromArgb(235, 235, 235);
+            PrevButton.FlatAppearance.MouseDownBackColor = Color.FromArgb(220, 220, 220);
             PrevButton.Font = new Font("Segoe UI", 10f);
             Controls.Add(PrevButton);
 
@@ -1058,8 +1086,11 @@ namespace BingWallpaperWin
             NextButton.Dock = DockStyle.Right;
             NextButton.Width = 30;
             NextButton.FlatStyle = FlatStyle.Flat;
-            NextButton.BackColor = Color.FromArgb(45, 45, 45);
-            NextButton.ForeColor = Color.White;
+            NextButton.BackColor = Color.White;
+            NextButton.ForeColor = Color.FromArgb(45, 45, 45);
+            NextButton.FlatAppearance.BorderSize = 0;
+            NextButton.FlatAppearance.MouseOverBackColor = Color.FromArgb(235, 235, 235);
+            NextButton.FlatAppearance.MouseDownBackColor = Color.FromArgb(220, 220, 220);
             NextButton.Font = new Font("Segoe UI", 10f);
             Controls.Add(NextButton);
 
@@ -1101,11 +1132,14 @@ namespace BingWallpaperWin
         public UpdatePromptForm(Version current, ReleaseInfo rel)
         {
             Text = L.UPD_TITLE;
+            // Every titled window carries the program icon, in all
+            // three apps alike (Fred, 2026-12-02: consistency).
+            try { Icon = System.Drawing.Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
             FormBorderStyle = FormBorderStyle.FixedDialog;
             MaximizeBox = false; MinimizeBox = false;
             StartPosition = FormStartPosition.CenterScreen;
             ClientSize = new Size(360, 150);
-            Font = new Font("Microsoft YaHei UI", 9f);
+            Font = L.UIFont(9f);
 
             var body = new Label();
             body.Text = string.Format(L.UPD_BODY_FMT, current.ToString(3), rel.Version.ToString(3));
@@ -1158,12 +1192,31 @@ namespace BingWallpaperWin
         public static string UPTODATE_TITLE, UPTODATE_BODY, CHECKFAIL_TITLE, CHECKFAIL_BODY;
         public static string DLFAIL_TITLE, DLFAIL_BODY, INSTALL_FAIL, INSTALL_FAIL_TITLE;
         public static string SET_TITLE_FMT, FMT_LABEL, FMT_ENGLISH, FMT_BILINGUAL, FMT_LOCAL;
-        public static string KEEP_LABEL, KEEP_DAYS_FMT, KEEP_FOREVER, LAUNCH_LOGIN;
+        public static string KEEP_LABEL, KEEP_DAYS_FMT, KEEP_FOREVER, LAUNCH_LOGIN, AUTOUPDATE_TXT;
         public static string PHOTOS_LABEL, RESET_DB, RESET_FAIL;
+        public static string UI_LANG_LABEL, UI_LANG_SYSTEM;
 
-        static L()
+        static L() { ReloadLanguage(); }
+
+        // UI font follows the UI language (NASA-APOD 2.1.0 rule):
+        // Segoe UI for English, Microsoft YaHei UI for Chinese —
+        // YaHei's Latin glyphs are wide and crude in English text.
+        public static Font UIFont(float size) { return new Font(Zh ? "Microsoft YaHei UI" : "Segoe UI", size); }
+        public static Font UIFont(float size, FontStyle style) { return new Font(Zh ? "Microsoft YaHei UI" : "Segoe UI", size, style); }
+
+        // The interface language is the user's choice, not the
+        // operating system's (Fred, 2026-12-02; NASA-APOD 2.1.0 set
+        // the pattern for all three apps): a language pinned in
+        // Settings wins, then the BINGWALLPAPER_LANG override, then
+        // the system UI culture. Re-running the whole string table
+        // is what makes a switch in Settings land at once.
+        public static void ReloadLanguage()
         {
-            string lang = Environment.GetEnvironmentVariable("BINGWALLPAPER_LANG");
+            string lang = Settings.UILanguage;
+            if (lang == "zh-Hans") lang = "zh";
+            else if (lang == "en") lang = "en";
+            else lang = null;
+            if (string.IsNullOrEmpty(lang)) lang = Environment.GetEnvironmentVariable("BINGWALLPAPER_LANG");
             if (string.IsNullOrEmpty(lang)) lang = CultureInfo.CurrentUICulture.Name;
             Zh = lang != null && lang.StartsWith("zh", StringComparison.OrdinalIgnoreCase);
             if (Zh)
@@ -1187,7 +1240,9 @@ namespace BingWallpaperWin
                 FMT_ENGLISH = "默认（英文名）"; FMT_BILINGUAL = "双语（中文 + 英文）"; FMT_LOCAL = "本地语言（跟随系统）";
                 KEEP_LABEL = "图片保留："; KEEP_DAYS_FMT = "{0} 天"; KEEP_FOREVER = "永久";
                 LAUNCH_LOGIN = "开机自动启动";
+                AUTOUPDATE_TXT = "自动检查更新（确认后自动安装）";
                 PHOTOS_LABEL = "图片位置："; RESET_DB = "重置数据库"; RESET_FAIL = "重置数据库失败";
+                UI_LANG_LABEL = "界面语言："; UI_LANG_SYSTEM = "跟随系统";
             }
             else
             {
@@ -1210,7 +1265,9 @@ namespace BingWallpaperWin
                 FMT_ENGLISH = "Default (English name)"; FMT_BILINGUAL = "Bilingual (Chinese + English)"; FMT_LOCAL = "Local language (system)";
                 KEEP_LABEL = "Keep images for:"; KEEP_DAYS_FMT = "{0} days"; KEEP_FOREVER = "Forever";
                 LAUNCH_LOGIN = "Launch at login";
+                AUTOUPDATE_TXT = "Auto-check for updates (asks, then installs)";
                 PHOTOS_LABEL = "Image location:"; RESET_DB = "Reset Database"; RESET_FAIL = "Failed to reset Database";
+                UI_LANG_LABEL = "UI language:"; UI_LANG_SYSTEM = "Follow system";
             }
         }
     }
@@ -1224,15 +1281,16 @@ namespace BingWallpaperWin
         public AboutForm()
         {
             Text = L.ABOUT_TITLE;
+            try { Icon = System.Drawing.Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
             FormBorderStyle = FormBorderStyle.FixedDialog;
             MaximizeBox = false; MinimizeBox = false;
             StartPosition = FormStartPosition.CenterScreen;
             ClientSize = new Size(340, 196);
-            Font = new Font("Microsoft YaHei UI", 9f);
+            Font = L.UIFont(9f);
 
             var title = new Label();
             title.Text = "BingWallpaper";
-            title.Font = new Font("Microsoft YaHei UI", 12f, FontStyle.Bold);
+            title.Font = L.UIFont(12f, FontStyle.Bold);
             title.Location = new Point(16, 14);
             title.Size = new Size(308, 24);
             Controls.Add(title);
@@ -1283,6 +1341,10 @@ namespace BingWallpaperWin
         private ToolStripMenuItem stickItem;
         private ToolStripMenuItem updateItem;
         private ToolStripMenuItem todayItem;
+        private ToolStripMenuItem openItem;
+        private ToolStripMenuItem settingsItem;
+        private ToolStripMenuItem aboutItem;
+        private ToolStripMenuItem quitItem;
         private PreviewCard card;
         private ReleaseInfo pendingUpdate;
         private bool checkingUpdate;
@@ -1331,6 +1393,10 @@ namespace BingWallpaperWin
             countLabel.TextAlign = ContentAlignment.MiddleCenter;
             countLabel.Font = new Font("Segoe UI", 8.5f);
             countLabel.ForeColor = Color.FromArgb(100, 100, 100);
+            // White, like the rest of the menu: the default label
+            // background (SystemColors.Control) painted the whole
+            // row grey — Fred, 2026-12-02.
+            countLabel.BackColor = Color.White;
             countHost = new ToolStripControlHost(countLabel);
             countHost.AutoSize = false;
             countHost.Size = new Size(320, 18);
@@ -1355,8 +1421,13 @@ namespace BingWallpaperWin
             titleLabel.Cursor = Cursors.Hand;
             titleLabel.Padding = new Padding(0, 3, 0, 3);
             titleLabel.Click += delegate { OpenCopyrightLink(); };
+            // White at rest, like the counter row above it and the
+            // rest of the menu: the default label background painted
+            // the row grey until the first hover (Fred, 2026-12-02 —
+            // the counter row's fix should have swept this row too).
+            titleLabel.BackColor = Color.White;
             titleLabel.MouseEnter += delegate { titleLabel.BackColor = Color.FromArgb(225, 238, 252); };
-            titleLabel.MouseLeave += delegate { titleLabel.BackColor = Color.Transparent; };
+            titleLabel.MouseLeave += delegate { titleLabel.BackColor = Color.White; };
             var titleHost = new ToolStripControlHost(titleLabel);
             titleHost.Padding = Padding.Empty;
             titleHost.Margin = new Padding(0, 0, 0, 2);
@@ -1371,7 +1442,7 @@ namespace BingWallpaperWin
 
             menu.Items.Add(new ToolStripSeparator());
 
-            var openItem = new ToolStripMenuItem(L.OPEN_FOLDER);
+            openItem = new ToolStripMenuItem(L.OPEN_FOLDER);
             openItem.Click += delegate { OpenPhotoFolder(); };
             menu.Items.Add(openItem);
 
@@ -1385,7 +1456,7 @@ namespace BingWallpaperWin
 
             menu.Items.Add(new ToolStripSeparator());
 
-            var settingsItem = new ToolStripMenuItem(L.SETTINGS);
+            settingsItem = new ToolStripMenuItem(L.SETTINGS);
             settingsItem.Click += delegate { ShowSettings(); };
             menu.Items.Add(settingsItem);
 
@@ -1393,14 +1464,14 @@ namespace BingWallpaperWin
             updateItem.Click += async delegate { await CheckForUpdates(true); };
             menu.Items.Add(updateItem);
 
-            var aboutItem = new ToolStripMenuItem(L.ABOUT_MENU);
+            aboutItem = new ToolStripMenuItem(L.ABOUT_MENU);
             aboutItem.Click += delegate
             {
                 using (var f = new AboutForm()) f.ShowDialog();
             };
             menu.Items.Add(aboutItem);
 
-            var quitItem = new ToolStripMenuItem(L.QUIT);
+            quitItem = new ToolStripMenuItem(L.QUIT);
             quitItem.Click += delegate { ExitThread(); };
             menu.Items.Add(quitItem);
 
@@ -1431,10 +1502,14 @@ namespace BingWallpaperWin
             timer.Start();
 
             // Self-update: clear the previous exe left by a swap, then
-            // quietly check GitHub once per launch, like macOS; a found
-            // update surfaces as the same dialog a manual check shows.
+            // quietly check GitHub once per launch, like macOS — when
+            // the Settings auto-check is on; a found update surfaces
+            // as the same dialog a manual check shows.
             AppUpdate.CleanupOld();
-            var ignoredCheck = CheckForUpdates(false);
+            if (Settings.AutoUpdateCheck)
+            {
+                var ignoredCheck = CheckForUpdates(false);
+            }
 
             // Hidden self-test, never active in normal use: with the
             // BINGWALLPAPER_SELFTEST environment variable set, shortly
@@ -1863,6 +1938,22 @@ namespace BingWallpaperWin
             finally { updateItem.Enabled = true; }
         }
 
+        // After a UI-language switch in Settings: the string table
+        // has been reloaded, so re-text every menu item in place —
+        // the switch lands without a restart (NASA-APOD 2.1.0 rule).
+        private void RetextMenu()
+        {
+            stickItem.Text = L.STICK;
+            openItem.Text = L.OPEN_FOLDER;
+            refreshItem.Text = L.REFRESH;
+            todayItem.Text = L.TODAY;
+            settingsItem.Text = L.SETTINGS;
+            updateItem.Text = L.CHECK_UPDATES;
+            aboutItem.Text = L.ABOUT_MENU;
+            quitItem.Text = L.QUIT;
+            RefreshTitle();
+        }
+
         private void ShowSettings()
         {
             if (settingsOpen) return;
@@ -1871,6 +1962,7 @@ namespace BingWallpaperWin
             {
                 using (var form = new SettingsForm())
                 {
+                    form.LanguageChanged += delegate { RetextMenu(); };
                     // Reset Database refills the archive right away,
                     // like the macOS button does. Any update already
                     // running is waited out first so the refill is not
@@ -1907,6 +1999,10 @@ namespace BingWallpaperWin
         // an update so the archive refills right away (macOS parity).
         public event Action ResetRequested;
 
+        // Raised when the UI language changes; the tray app re-texts
+        // its menu so the switch lands without a restart.
+        public event Action LanguageChanged;
+
         // Called by the tray app when the reset's refill update has
         // finished: the Reset button becomes usable again.
         public void CompleteReset()
@@ -1920,22 +2016,30 @@ namespace BingWallpaperWin
         private RadioButton rbLocal;
         private ComboBox cbKeep;
         private CheckBox ckLogin;
+        private CheckBox ckUpdate;
         private Button btnPath;
         private Button btnReset;
+        private ComboBox cbLang;
+        private Label lblFormat;
+        private Label lblKeep;
+        private Label lblPhotos;
+        private Label lblLang;
+        private Button btnClose;
         private bool loading;
 
         public SettingsForm()
         {
             Text = string.Format(L.SET_TITLE_FMT, Assembly.GetExecutingAssembly().GetName().Version.ToString(3));
+            try { Icon = System.Drawing.Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
             FormBorderStyle = FormBorderStyle.FixedDialog;
             MaximizeBox = false;
             MinimizeBox = false;
             StartPosition = FormStartPosition.CenterScreen;
             Width = 430;
-            Height = 356;
-            Font = new Font("Microsoft YaHei UI", 9f);
+            Height = 422;
+            Font = L.UIFont(9f);
 
-            var lblFormat = new Label();
+            lblFormat = new Label();
             lblFormat.Text = L.FMT_LABEL;
             lblFormat.Left = 16; lblFormat.Top = 16; lblFormat.Width = 380;
             Controls.Add(lblFormat);
@@ -1958,7 +2062,7 @@ namespace BingWallpaperWin
             rbLocal.CheckedChanged += delegate { if (!loading && rbLocal.Checked) Settings.Format = FileNameFormat.Local; };
             Controls.Add(rbLocal);
 
-            var lblKeep = new Label();
+            lblKeep = new Label();
             lblKeep.Text = L.KEEP_LABEL;
             lblKeep.Left = 16; lblKeep.Top = 126; lblKeep.Width = 140;
             Controls.Add(lblKeep);
@@ -1985,9 +2089,15 @@ namespace BingWallpaperWin
             ckLogin.CheckedChanged += delegate { if (!loading) Settings.LaunchAtLogin = ckLogin.Checked; };
             Controls.Add(ckLogin);
 
-            var lblPhotos = new Label();
+            ckUpdate = new CheckBox();
+            ckUpdate.Text = L.AUTOUPDATE_TXT;
+            ckUpdate.Left = 16; ckUpdate.Top = 186; ckUpdate.Width = 380;
+            ckUpdate.CheckedChanged += delegate { if (!loading) Settings.AutoUpdateCheck = ckUpdate.Checked; };
+            Controls.Add(ckUpdate);
+
+            lblPhotos = new Label();
             lblPhotos.Text = L.PHOTOS_LABEL;
-            lblPhotos.Left = 16; lblPhotos.Top = 194; lblPhotos.Width = 380;
+            lblPhotos.Left = 16; lblPhotos.Top = 220; lblPhotos.Width = 380;
             Controls.Add(lblPhotos);
 
             // The path itself is the button, like macOS: clicking it
@@ -1997,7 +2107,7 @@ namespace BingWallpaperWin
             btnPath = new Button();
             btnPath.Text = Core.SaveDir;
             btnPath.TextAlign = ContentAlignment.MiddleLeft;
-            btnPath.Left = 16; btnPath.Top = 218; btnPath.Width = 388; btnPath.Height = 28;
+            btnPath.Left = 16; btnPath.Top = 244; btnPath.Width = 388; btnPath.Height = 28;
             btnPath.Click += delegate
             {
                 using (var dlg = new FolderBrowserDialog())
@@ -2012,9 +2122,31 @@ namespace BingWallpaperWin
             };
             Controls.Add(btnPath);
 
+            lblLang = new Label();
+            lblLang.Text = L.UI_LANG_LABEL;
+            lblLang.Left = 16; lblLang.Top = 292; lblLang.Width = 140;
+            Controls.Add(lblLang);
+
+            cbLang = new ComboBox();
+            cbLang.DropDownStyle = ComboBoxStyle.DropDownList;
+            cbLang.Left = 160; cbLang.Top = 288; cbLang.Width = 140;
+            cbLang.Items.Add(L.UI_LANG_SYSTEM);
+            cbLang.Items.Add("简体中文");
+            cbLang.Items.Add("English");
+            cbLang.SelectedIndexChanged += delegate
+            {
+                if (loading) return;
+                string[] codes = new string[] { "", "zh-Hans", "en" };
+                Settings.UILanguage = codes[Math.Max(0, cbLang.SelectedIndex)];
+                L.ReloadLanguage();
+                RetextForm();
+                if (LanguageChanged != null) LanguageChanged();
+            };
+            Controls.Add(cbLang);
+
             btnReset = new Button();
             btnReset.Text = L.RESET_DB;
-            btnReset.Left = 16; btnReset.Top = 262; btnReset.Width = 140; btnReset.Height = 28;
+            btnReset.Left = 16; btnReset.Top = 328; btnReset.Width = 140; btnReset.Height = 28;
             btnReset.Click += delegate
             {
                 // Grey the button out while the reset (and the refill
@@ -2035,9 +2167,9 @@ namespace BingWallpaperWin
             };
             Controls.Add(btnReset);
 
-            var btnClose = new Button();
+            btnClose = new Button();
             btnClose.Text = L.CLOSE;
-            btnClose.Left = 324; btnClose.Top = 262; btnClose.Width = 80; btnClose.Height = 28;
+            btnClose.Left = 324; btnClose.Top = 328; btnClose.Width = 80; btnClose.Height = 28;
             btnClose.DialogResult = DialogResult.Cancel;
             Controls.Add(btnClose);
             CancelButton = btnClose;
@@ -2057,8 +2189,45 @@ namespace BingWallpaperWin
                 int keep = Settings.KeepDays;
                 cbKeep.SelectedIndex = keep == 5 ? 0 : keep == 10 ? 1 : keep == 100 ? 3 : keep == 0 ? 4 : 2;
                 ckLogin.Checked = Settings.LaunchAtLogin;
+                ckUpdate.Checked = Settings.AutoUpdateCheck;
+                string ui = Settings.UILanguage;
+                cbLang.SelectedIndex = ui == "zh-Hans" ? 1 : ui == "en" ? 2 : 0;
             }
             finally { loading = false; }
+        }
+
+        // Re-text the whole form after a UI-language switch: every
+        // label follows the new language at once, in the window the
+        // user is already looking at — no close-and-reopen detour.
+        private void RetextForm()
+        {
+            Text = string.Format(L.SET_TITLE_FMT, Assembly.GetExecutingAssembly().GetName().Version.ToString(3));
+            Font = L.UIFont(9f);
+            lblFormat.Text = L.FMT_LABEL;
+            rbEnglish.Text = L.FMT_ENGLISH + " — Bing_2026-11-24_Fiddlehead_fern.jpg";
+            rbBilingual.Text = L.FMT_BILINGUAL + " — Bing_2026-11-24_蕨菜-Fiddlehead_fern.jpg";
+            rbLocal.Text = L.FMT_LOCAL;
+            lblKeep.Text = L.KEEP_LABEL;
+            int keepSel = cbKeep.SelectedIndex;
+            loading = true;
+            try
+            {
+                cbKeep.Items.Clear();
+                cbKeep.Items.Add(string.Format(L.KEEP_DAYS_FMT, 5));
+                cbKeep.Items.Add(string.Format(L.KEEP_DAYS_FMT, 10));
+                cbKeep.Items.Add(string.Format(L.KEEP_DAYS_FMT, 50));
+                cbKeep.Items.Add(string.Format(L.KEEP_DAYS_FMT, 100));
+                cbKeep.Items.Add(L.KEEP_FOREVER);
+                cbKeep.SelectedIndex = keepSel;
+                cbLang.Items[0] = L.UI_LANG_SYSTEM;
+            }
+            finally { loading = false; }
+            ckLogin.Text = L.LAUNCH_LOGIN;
+            ckUpdate.Text = L.AUTOUPDATE_TXT;
+            lblPhotos.Text = L.PHOTOS_LABEL;
+            lblLang.Text = L.UI_LANG_LABEL;
+            btnReset.Text = L.RESET_DB;
+            btnClose.Text = L.CLOSE;
         }
     }
 
