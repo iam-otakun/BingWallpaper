@@ -4,6 +4,16 @@ Sets the daily Bing wallpaper on macOS and Windows: automatic daily fetch, local
 
 在 macOS 与 Windows 上设置每日 Bing 壁纸：自动抓取、本地归档，从菜单栏或系统托盘一键设置/刷新。两端都从本仓库的 Release 自行更新。
 
+## Screenshots / 截图
+
+![BingWallpaper on macOS](docs/images/bingwallpaper-macos.png)
+
+![BingWallpaper on Windows](docs/images/bingwallpaper-windows.png)
+
+The menu with the preview card on macOS and on Windows — flip through the archive and stick with a picture from either end.
+
+macOS 与 Windows 两端的菜单预览卡——翻看归档、固定喜欢的那一张，两端一致。
+
 ## Editions / 版本
 
 - `macOS/` — Swift menu-bar app (Xcode project, `build.sh` builds an ad-hoc signed Release app; releases ship a `.pkg` installer)
